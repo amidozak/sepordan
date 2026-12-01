@@ -16,8 +16,6 @@ export type FarmSummary = {
   role_name_fa: string;
   revenue_a?: number;
   revenue_b?: number;
-  cost_a?: number;
-  cost_b?: number;
   share_note?: string;
   party_a_name?: string;
   party_b_name?: string;
@@ -31,11 +29,20 @@ export type WorkCard = {
   due_date: string | null;
   status: string;
   created_at: string;
-  assignment_id: string | null;
-  assignment_status: string | null;
-  access_token: string | null;
-  assignee_id: string | null;
-  assignee_name: string | null;
+  ready: boolean;
+  blockedBy: Array<{
+    requiredWorkId: string;
+    requiredTitle: string;
+    requiredEvent: string;
+  }>;
+  assignments: Array<{
+    id: string;
+    role_kind: string;
+    status: string;
+    access_token: string;
+    assignee_id: string;
+    assignee_name: string;
+  }>;
   latest_report: {
     id: string;
     outcome: string;
@@ -44,6 +51,18 @@ export type WorkCard = {
     created_at: string;
     reporter_name: string;
   } | null;
+  latest_review: {
+    decision: string;
+    note: string | null;
+    created_at: string;
+    reviewer_name: string;
+  } | null;
+  latest_hours_decision: { decision: string; note: string | null } | null;
+  requirements: Array<{
+    required_work_id: string;
+    required_event: string;
+    required_title: string;
+  }>;
 };
 
 function headers(personId?: string | null, farmId?: string | null) {
@@ -62,15 +81,33 @@ async function request<T>(
     ...init,
     headers: { ...headers(personId, farmId), ...(init.headers || {}) },
   });
+  const body = await res.json().catch(() => ({}));
   if (!res.ok) {
-    const body = await res.json().catch(() => ({}));
-    throw new Error(body.error || `HTTP ${res.status}`);
+    const err = new Error(body.error || `HTTP ${res.status}`) as Error & {
+      field?: string;
+      status?: number;
+      body?: unknown;
+    };
+    err.field = body.field;
+    err.status = res.status;
+    err.body = body;
+    throw err;
   }
-  return res.json() as Promise<T>;
+  return body as T;
 }
 
 export const api = {
   people: () => request<{ people: Person[] }>("/api/people"),
+  createPerson: (name: string, phone?: string) =>
+    request<{ id: string }>("/api/people", {
+      method: "POST",
+      body: JSON.stringify({ name, phone }),
+    }),
+  meta: () =>
+    request<{
+      permissions: { key: string; label: string }[];
+      requiredEvents: string[];
+    }>("/api/meta"),
   farms: (personId: string) =>
     request<{ farms: FarmSummary[] }>("/api/farms", { personId }),
   createFarm: (
@@ -79,6 +116,7 @@ export const api = {
       name: string;
       type: FarmType;
       managerId?: string | null;
+      adminId?: string | null;
       revenueA?: number;
       revenueB?: number;
       shareNote?: string;
@@ -96,8 +134,6 @@ export const api = {
       share: {
         revenue_a: number;
         revenue_b: number;
-        cost_a: number;
-        cost_b: number;
         note: string | null;
         party_a_name: string;
         party_b_name: string | null;
@@ -107,9 +143,18 @@ export const api = {
         name: string;
         role_key: string;
         role_name_fa: string;
+        role_id: string;
       }[];
+      roles: { id: string; key: string; name_fa: string; is_system: number }[];
+      permissions: string[];
+      ai: { level: string; external_requires_approval: number } | null;
       canAssign: boolean;
       canManageFarm: boolean;
+      canManageRoles: boolean;
+      canManagePeople: boolean;
+      canReview: boolean;
+      canApproveHours: boolean;
+      canMoveMaterials: boolean;
     }>(`/api/farms/${farmId}`, { personId, farmId }),
   board: (personId: string, farmId: string) =>
     request<{ works: WorkCard[] }>(`/api/farms/${farmId}/board`, {
@@ -118,8 +163,59 @@ export const api = {
     }),
   farmPeople: (personId: string, farmId: string) =>
     request<{
-      people: { id: string; name: string; role_key: string; role_name_fa: string }[];
+      people: {
+        id: string;
+        name: string;
+        role_key: string;
+        role_name_fa: string;
+        role_id: string;
+      }[];
     }>(`/api/farms/${farmId}/people`, { personId, farmId }),
+  roles: (personId: string, farmId: string) =>
+    request<{
+      roles: {
+        id: string;
+        key: string;
+        name_fa: string;
+        is_system: number;
+        permissions: string[];
+      }[];
+      catalog: { key: string; label: string }[];
+    }>(`/api/farms/${farmId}/roles`, { personId, farmId }),
+  createRole: (
+    personId: string,
+    farmId: string,
+    body: { name_fa: string; permissions: string[] },
+  ) =>
+    request<{ id: string }>(`/api/farms/${farmId}/roles`, {
+      method: "POST",
+      personId,
+      farmId,
+      body: JSON.stringify(body),
+    }),
+  updateRole: (
+    personId: string,
+    farmId: string,
+    roleId: string,
+    body: { name_fa?: string; permissions?: string[] },
+  ) =>
+    request<{ ok: boolean }>(`/api/farms/${farmId}/roles/${roleId}`, {
+      method: "PUT",
+      personId,
+      farmId,
+      body: JSON.stringify(body),
+    }),
+  setMember: (
+    personId: string,
+    farmId: string,
+    body: { personId: string; roleId: string },
+  ) =>
+    request<{ id: string }>(`/api/farms/${farmId}/members`, {
+      method: "POST",
+      personId,
+      farmId,
+      body: JSON.stringify(body),
+    }),
   createWork: (
     personId: string,
     farmId: string,
@@ -128,14 +224,17 @@ export const api = {
       originalInstruction?: string;
       placeText?: string;
       dueDate?: string;
-      assigneeId: string;
+      assigneeId?: string;
+      reviewerId?: string;
+      hoursApproverId?: string;
+      requires?: Array<{ requiredWorkId: string; requiredEvent: string }>;
     },
   ) =>
     request<{
       workId: string;
-      assignmentId: string;
-      accessToken: string;
-      workerPath: string;
+      workerPath: string | null;
+      reviewPath: string | null;
+      accessToken: string | null;
     }>(`/api/farms/${farmId}/works`, {
       method: "POST",
       personId,
@@ -152,6 +251,7 @@ export const api = {
       assignment_status: string;
       assignee_id: string;
       assignee_name: string;
+      role_kind: string;
       work_id: string;
       title: string;
       original_instruction: string | null;
@@ -161,10 +261,17 @@ export const api = {
       farm_id: string;
       farm_name: string;
       farm_type: FarmType;
+      ready: boolean;
+      blockedBy: Array<{ requiredTitle: string; requiredEvent: string }>;
       latest_report: {
         outcome: string;
         note: string | null;
         hours: number | null;
+        created_at: string;
+      } | null;
+      latest_review: {
+        decision: string;
+        note: string | null;
         created_at: string;
       } | null;
     }>(`/api/worker/${token}`),
@@ -181,4 +288,101 @@ export const api = {
       `/api/worker/${token}/report`,
       { method: "POST", body: JSON.stringify(body) },
     ),
+  review: (
+    token: string,
+    body: {
+      decision: "approved" | "returned";
+      note?: string;
+      clientEventId?: string;
+    },
+  ) =>
+    request<{ id?: string; clientEventId: string; deduped: boolean }>(
+      `/api/worker/${token}/review`,
+      { method: "POST", body: JSON.stringify(body) },
+    ),
+  decideHours: (
+    personId: string,
+    farmId: string,
+    reportId: string,
+    decision: "approved" | "rejected",
+    note?: string,
+  ) =>
+    request<{ id: string }>(`/api/farms/${farmId}/hours/${reportId}/decide`, {
+      method: "POST",
+      personId,
+      farmId,
+      body: JSON.stringify({ decision, note }),
+    }),
+  materials: (personId: string, farmId: string) =>
+    request<{
+      lots: Array<{
+        id: string;
+        name: string;
+        unit: string;
+        planned_qty: number;
+        status: string;
+        place_text: string | null;
+        on_hand_at_place: number;
+        custody: Array<{ name: string; qty: number }>;
+      }>;
+    }>(`/api/farms/${farmId}/materials`, { personId, farmId }),
+  createMaterial: (
+    personId: string,
+    farmId: string,
+    body: { name: string; unit: string; plannedQty: number; placeText?: string },
+  ) =>
+    request<{ id: string }>(`/api/farms/${farmId}/materials`, {
+      method: "POST",
+      personId,
+      farmId,
+      body: JSON.stringify(body),
+    }),
+  moveMaterial: (
+    personId: string,
+    farmId: string,
+    lotId: string,
+    body: {
+      kind: "arrive" | "collect" | "deliver" | "apply";
+      qty: number;
+      fromPlace?: string;
+      toPlace?: string;
+      custodianId?: string;
+      note?: string;
+      clientEventId?: string;
+    },
+  ) =>
+    request<{ id?: string; clientEventId: string; deduped: boolean }>(
+      `/api/farms/${farmId}/materials/${lotId}/move`,
+      { method: "POST", personId, farmId, body: JSON.stringify(body) },
+    ),
+  aiInterpret: (
+    personId: string,
+    farmId: string,
+    body: { text: string; clarify?: string },
+  ) =>
+    request<{
+      simulated: boolean;
+      original: string;
+      question?: string;
+      options?: { id: string; label: string }[];
+      created?: Record<string, unknown>;
+      suggestion?: { title: string; needsAssignee: boolean };
+      inferredDateLabel?: string;
+    }>(`/api/farms/${farmId}/ai/interpret`, {
+      method: "POST",
+      personId,
+      farmId,
+      body: JSON.stringify(body),
+    }),
+  setAiPermission: (
+    personId: string,
+    farmId: string,
+    body: { level: string; externalRequiresApproval?: boolean },
+  ) =>
+    request<{ ok: boolean }>(`/api/farms/${farmId}/ai-permission`, {
+      method: "PUT",
+      personId,
+      farmId,
+      body: JSON.stringify(body),
+    }),
 };

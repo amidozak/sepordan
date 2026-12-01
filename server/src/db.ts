@@ -79,6 +79,15 @@ export function migrate() {
       created_at TEXT NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS work_requirement (
+      id TEXT PRIMARY KEY,
+      farm_id TEXT NOT NULL REFERENCES farm(id) ON DELETE CASCADE,
+      dependent_work_id TEXT NOT NULL REFERENCES work(id) ON DELETE CASCADE,
+      required_work_id TEXT NOT NULL REFERENCES work(id) ON DELETE CASCADE,
+      required_event TEXT NOT NULL,
+      UNIQUE(dependent_work_id, required_work_id, required_event)
+    );
+
     CREATE TABLE IF NOT EXISTS assignment (
       id TEXT PRIMARY KEY,
       work_id TEXT NOT NULL REFERENCES work(id) ON DELETE CASCADE,
@@ -103,6 +112,71 @@ export function migrate() {
       created_at TEXT NOT NULL,
       UNIQUE(farm_id, client_event_id)
     );
+
+    CREATE TABLE IF NOT EXISTS review_decision (
+      id TEXT PRIMARY KEY,
+      assignment_id TEXT NOT NULL REFERENCES assignment(id) ON DELETE CASCADE,
+      work_id TEXT NOT NULL REFERENCES work(id) ON DELETE CASCADE,
+      farm_id TEXT NOT NULL REFERENCES farm(id) ON DELETE CASCADE,
+      reviewer_id TEXT NOT NULL REFERENCES person(id),
+      decision TEXT NOT NULL,
+      note TEXT,
+      client_event_id TEXT,
+      created_at TEXT NOT NULL,
+      UNIQUE(farm_id, client_event_id)
+    );
+
+    CREATE TABLE IF NOT EXISTS hours_decision (
+      id TEXT PRIMARY KEY,
+      work_report_id TEXT NOT NULL REFERENCES work_report(id) ON DELETE CASCADE,
+      farm_id TEXT NOT NULL REFERENCES farm(id) ON DELETE CASCADE,
+      approver_id TEXT NOT NULL REFERENCES person(id),
+      decision TEXT NOT NULL,
+      note TEXT,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS material_lot (
+      id TEXT PRIMARY KEY,
+      farm_id TEXT NOT NULL REFERENCES farm(id) ON DELETE CASCADE,
+      name TEXT NOT NULL,
+      unit TEXT NOT NULL,
+      planned_qty REAL NOT NULL DEFAULT 0,
+      status TEXT NOT NULL,
+      place_text TEXT,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS material_movement (
+      id TEXT PRIMARY KEY,
+      farm_id TEXT NOT NULL REFERENCES farm(id) ON DELETE CASCADE,
+      lot_id TEXT NOT NULL REFERENCES material_lot(id) ON DELETE CASCADE,
+      kind TEXT NOT NULL,
+      qty REAL NOT NULL,
+      from_place TEXT,
+      to_place TEXT,
+      custodian_id TEXT REFERENCES person(id),
+      note TEXT,
+      client_event_id TEXT,
+      created_at TEXT NOT NULL,
+      UNIQUE(farm_id, client_event_id)
+    );
+
+    CREATE TABLE IF NOT EXISTS notice (
+      id TEXT PRIMARY KEY,
+      farm_id TEXT NOT NULL REFERENCES farm(id) ON DELETE CASCADE,
+      dedupe_key TEXT NOT NULL,
+      channel TEXT NOT NULL,
+      body TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      UNIQUE(farm_id, dedupe_key)
+    );
+
+    CREATE TABLE IF NOT EXISTS ai_permission (
+      farm_id TEXT PRIMARY KEY REFERENCES farm(id) ON DELETE CASCADE,
+      level TEXT NOT NULL,
+      external_requires_approval INTEGER NOT NULL DEFAULT 1
+    );
   `);
 }
 
@@ -120,6 +194,18 @@ export const PERMISSIONS = [
 
 export type Permission = (typeof PERMISSIONS)[number];
 
+export const PERMISSION_LABELS: Record<Permission, string> = {
+  "farm.manage": "مدیریت مزرعه و سهم",
+  "roles.manage": "ساخت و ویرایش نقش‌ها",
+  "people.manage": "افزودن افراد و نقش‌شان",
+  "work.assign": "سپردن کار",
+  "work.report": "گزارش کار",
+  "work.review": "بازدید و تأیید نتیجه",
+  "hours.approve": "تأیید ساعت",
+  "materials.move": "جابه‌جایی مواد",
+  "board.read": "دیدن تابلو",
+};
+
 export const DEFAULT_ROLES: {
   key: string;
   name_fa: string;
@@ -128,13 +214,25 @@ export const DEFAULT_ROLES: {
   {
     key: "owner",
     name_fa: "مالک",
-    permissions: [...PERMISSIONS],
+    permissions: ["farm.manage", "board.read", "work.assign", "hours.approve", "materials.move"],
+  },
+  {
+    key: "admin",
+    name_fa: "ادمین",
+    permissions: [
+      "roles.manage",
+      "people.manage",
+      "work.assign",
+      "work.review",
+      "hours.approve",
+      "materials.move",
+      "board.read",
+    ],
   },
   {
     key: "manager",
     name_fa: "مدیر",
     permissions: [
-      "roles.manage",
       "people.manage",
       "work.assign",
       "work.report",
@@ -175,3 +273,12 @@ export const FARM_TYPES = [
 ] as const;
 
 export type FarmType = (typeof FARM_TYPES)[number];
+
+export const REQUIRED_EVENTS = [
+  "report_completed",
+  "arrived",
+  "delivered",
+  "approved",
+  "accepted",
+  "window_opened",
+] as const;

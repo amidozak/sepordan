@@ -5,8 +5,15 @@ import { createFarm } from "./farmFactory.js";
 migrate();
 
 db.exec(`
+  DELETE FROM notice;
+  DELETE FROM ai_permission;
+  DELETE FROM hours_decision;
+  DELETE FROM review_decision;
+  DELETE FROM material_movement;
+  DELETE FROM material_lot;
   DELETE FROM work_report;
   DELETE FROM assignment;
+  DELETE FROM work_requirement;
   DELETE FROM work;
   DELETE FROM share_terms;
   DELETE FROM membership;
@@ -21,24 +28,22 @@ const people = [
   { id: "p-sara", name: "سارا", phone: "09120000002" },
   { id: "p-reza", name: "رضا", phone: "09120000003" },
   { id: "p-majid", name: "مجید", phone: "09120000004" },
+  { id: "p-neda", name: "ندا", phone: "09120000005" },
 ];
 
 const insertPerson = db.prepare(
   `INSERT INTO person (id, name, phone) VALUES (@id, @name, @phone)`,
 );
-for (const person of people) {
-  insertPerson.run(person);
-}
+for (const person of people) insertPerson.run(person);
 
 const orchardId = createFarm({
   name: "باغ احمدی",
   type: "orchard",
   ownerId: "p-ahmadi",
   managerId: "p-sara",
+  adminId: "p-neda",
   revenueA: 50,
   revenueB: 50,
-  costA: 50,
-  costB: 50,
   shareNote: "نصف‌نصف مثل فصل قبل",
 });
 
@@ -54,23 +59,103 @@ const greenhouseId = createFarm({
   ownerId: "p-majid",
 });
 
-const orchardWorker = db
-  .prepare(`SELECT id FROM role WHERE farm_id = ? AND key = 'worker'`)
-  .get(orchardId) as { id: string };
+function roleId(farmId: string, key: string) {
+  return (
+    db
+      .prepare(`SELECT id FROM role WHERE farm_id = ? AND key = ?`)
+      .get(farmId, key) as { id: string }
+  ).id;
+}
 
+function ensureMember(farmId: string, personId: string, key: string) {
+  const exists = db
+    .prepare(`SELECT 1 FROM membership WHERE farm_id = ? AND person_id = ?`)
+    .get(farmId, personId);
+  if (exists) {
+    db.prepare(
+      `UPDATE membership SET role_id = ? WHERE farm_id = ? AND person_id = ?`,
+    ).run(roleId(farmId, key), farmId, personId);
+    return;
+  }
+  db.prepare(
+    `INSERT INTO membership (id, farm_id, person_id, role_id) VALUES (?, ?, ?, ?)`,
+  ).run(nanoid(), farmId, personId, roleId(farmId, key));
+}
+
+ensureMember(orchardId, "p-reza", "worker");
+ensureMember(greenhouseId, "p-sara", "worker");
+
+// Custom role example on orchard
+const sprayLead = nanoid();
 db.prepare(
-  `INSERT INTO membership (id, farm_id, person_id, role_id) VALUES (?, ?, ?, ?)`,
-).run(nanoid(), orchardId, "p-reza", orchardWorker.id);
+  `INSERT INTO role (id, farm_id, key, name_fa, is_system) VALUES (?, ?, ?, ?, 0)`,
+).run(sprayLead, orchardId, "spray_lead", "سرپرست سمپاشی");
+for (const permission of ["work.assign", "work.report", "materials.move", "board.read"]) {
+  db.prepare(
+    `INSERT INTO role_permission (role_id, permission) VALUES (?, ?)`,
+  ).run(sprayLead, permission);
+}
 
-const greenhouseWorker = db
-  .prepare(`SELECT id FROM role WHERE farm_id = ? AND key = 'worker'`)
-  .get(greenhouseId) as { id: string };
-
+// Parallel crop-independent works: mowing + irrigation
+const now = new Date().toISOString();
+const mow1 = nanoid();
+const mow2 = nanoid();
+const irrig = nanoid();
 db.prepare(
-  `INSERT INTO membership (id, farm_id, person_id, role_id) VALUES (?, ?, ?, ?)`,
-).run(nanoid(), greenhouseId, "p-sara", greenhouseWorker.id);
+  `INSERT INTO work (id, farm_id, title, original_instruction, place_text, due_date, status, created_by, created_at)
+   VALUES (?, ?, ?, ?, ?, ?, 'assigned', ?, ?)`,
+).run(
+  mow1,
+  orchardId,
+  "علف‌زنی بلوک ۱",
+  "پیمانکار بلوک ۱ را علف‌زنی کند.",
+  "بلوک ۱",
+  null,
+  "p-sara",
+  now,
+);
+db.prepare(
+  `INSERT INTO work (id, farm_id, title, original_instruction, place_text, due_date, status, created_by, created_at)
+   VALUES (?, ?, ?, ?, ?, ?, 'assigned', ?, ?)`,
+).run(
+  mow2,
+  orchardId,
+  "علف‌زنی بلوک ۲",
+  "پیمانکار بلوک ۲ را علف‌زنی کند.",
+  "بلوک ۲",
+  null,
+  "p-sara",
+  now,
+);
+db.prepare(
+  `INSERT INTO work (id, farm_id, title, original_instruction, place_text, due_date, status, created_by, created_at)
+   VALUES (?, ?, ?, ?, ?, ?, 'assigned', ?, ?)`,
+).run(
+  irrig,
+  orchardId,
+  "تعمیر آبیاری گلخانه",
+  "جوخه جداگانه خط آبیاری گلخانه را تعمیر کند.",
+  "گلخانه",
+  null,
+  "p-sara",
+  now,
+);
 
-console.log("Seeded Sepordan demo data:");
-console.log("- باغ احمدی (orchard) owner احمدی, manager سارا, worker رضا, share 50/50");
-console.log("- شالیزار گیلان (rice) owner احمدی");
-console.log("- گلخانه رضوی (greenhouse) owner مجید, worker سارا");
+ensureMember(orchardId, "p-majid", "worker");
+
+for (const [workId, personId] of [
+  [mow1, "p-majid"],
+  [mow2, "p-majid"],
+  [irrig, "p-reza"],
+] as const) {
+  db.prepare(
+    `INSERT INTO assignment (id, work_id, farm_id, assignee_id, role_kind, status, access_token, created_at)
+     VALUES (?, ?, ?, ?, 'perform', 'open', ?, ?)`,
+  ).run(nanoid(), workId, orchardId, personId, nanoid(24), now);
+}
+
+console.log("Seeded full Sepordan demo:");
+console.log("- باغ احمدی: owner احمدی, manager سارا, admin ندا, worker رضا");
+console.log("- custom role سرپرست سمپاشی");
+console.log("- parallel jobs: mowing blocks + irrigation");
+console.log("- شالیزار گیلان / گلخانه رضوی (Sara worker)");

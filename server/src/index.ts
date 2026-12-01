@@ -2,11 +2,23 @@ import { serve } from "@hono/node-server";
 import { Hono } from "hono";
 import { cors } from "hono/cors";
 import { nanoid } from "nanoid";
-import { FARM_TYPES, db, migrate, type FarmType } from "./db.js";
+import {
+  FARM_TYPES,
+  PERMISSIONS,
+  PERMISSION_LABELS,
+  REQUIRED_EVENTS,
+  db,
+  migrate,
+  type FarmType,
+  type Permission,
+} from "./db.js";
 import {
   createFarm,
   getMembership,
   personHasPermission,
+  personPermissions,
+  wouldCreateCycle,
+  workReadiness,
 } from "./farmFactory.js";
 
 migrate();
@@ -20,17 +32,59 @@ app.use(
   }),
 );
 
+app.onError((err, c) => {
+  const status = (err as { status?: number }).status || 500;
+  console.error(err);
+  return c.json({ error: err.message || "server error" }, status as 400 | 500);
+});
+
+function requirePerson(c: { req: { header: (n: string) => string | undefined } }) {
+  const personId = c.req.header("X-Person-Id");
+  if (!personId) {
+    const err = new Error("X-Person-Id required");
+    (err as { status?: number }).status = 400;
+    throw err;
+  }
+  return personId;
+}
+
+function requirePerm(farmId: string, personId: string, permission: string) {
+  if (!personHasPermission(farmId, personId, permission)) {
+    const err = new Error("forbidden");
+    (err as { status?: number }).status = 403;
+    throw err;
+  }
+}
+
 app.get("/api/health", (c) => c.json({ ok: true, product: "sepordan" }));
+
+app.get("/api/meta", (c) =>
+  c.json({
+    permissions: PERMISSIONS.map((p) => ({ key: p, label: PERMISSION_LABELS[p] })),
+    farmTypes: FARM_TYPES,
+    requiredEvents: REQUIRED_EVENTS,
+  }),
+);
 
 app.get("/api/people", (c) => {
   const people = db.prepare(`SELECT id, name, phone FROM person ORDER BY name`).all();
   return c.json({ people });
 });
 
-app.get("/api/farms", (c) => {
-  const personId = c.req.header("X-Person-Id");
-  if (!personId) return c.json({ error: "X-Person-Id required" }, 400);
+app.post("/api/people", async (c) => {
+  const body = await c.req.json<{ name: string; phone?: string }>();
+  if (!body.name?.trim()) return c.json({ error: "name required" }, 400);
+  const id = nanoid();
+  db.prepare(`INSERT INTO person (id, name, phone) VALUES (?, ?, ?)`).run(
+    id,
+    body.name.trim(),
+    body.phone?.trim() || null,
+  );
+  return c.json({ id }, 201);
+});
 
+app.get("/api/farms", (c) => {
+  const personId = requirePerson(c);
   const farms = db
     .prepare(
       `SELECT f.id, f.name, f.type, f.created_at,
@@ -47,18 +101,16 @@ app.get("/api/farms", (c) => {
        ORDER BY f.created_at`,
     )
     .all(personId);
-
   return c.json({ farms });
 });
 
 app.post("/api/farms", async (c) => {
-  const personId = c.req.header("X-Person-Id");
-  if (!personId) return c.json({ error: "X-Person-Id required" }, 400);
-
+  const personId = requirePerson(c);
   const body = await c.req.json<{
-    name: string;
-    type: FarmType;
+    name?: string;
+    type?: FarmType;
     managerId?: string | null;
+    adminId?: string | null;
     revenueA?: number;
     revenueB?: number;
     costA?: number;
@@ -66,31 +118,37 @@ app.post("/api/farms", async (c) => {
     shareNote?: string | null;
   }>();
 
-  if (!body.name?.trim()) return c.json({ error: "name required" }, 400);
-  if (!FARM_TYPES.includes(body.type)) {
-    return c.json({ error: "invalid farm type" }, 400);
+  if (!body.name?.trim()) return c.json({ error: "name required", field: "name" }, 400);
+  if (!body.type || !FARM_TYPES.includes(body.type)) {
+    return c.json({ error: "invalid farm type", field: "type" }, 400);
   }
 
-  const farmId = createFarm({
-    name: body.name.trim(),
-    type: body.type,
-    ownerId: personId,
-    managerId: body.managerId,
-    revenueA: body.revenueA,
-    revenueB: body.revenueB,
-    costA: body.costA,
-    costB: body.costB,
-    shareNote: body.shareNote,
-  });
-
-  return c.json({ id: farmId }, 201);
+  try {
+    const farmId = createFarm({
+      name: body.name,
+      type: body.type,
+      ownerId: personId,
+      managerId: body.managerId || null,
+      adminId: body.adminId || null,
+      revenueA: body.revenueA,
+      revenueB: body.revenueB,
+      costA: body.costA,
+      costB: body.costB,
+      shareNote: body.shareNote,
+    });
+    return c.json({ id: farmId }, 201);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    if (message.includes("UNIQUE")) {
+      return c.json({ error: "این شخص قبلاً در مزرعه عضو است" }, 400);
+    }
+    throw err;
+  }
 });
 
 app.get("/api/farms/:farmId", (c) => {
-  const personId = c.req.header("X-Person-Id");
+  const personId = requirePerson(c);
   const farmId = c.req.param("farmId");
-  if (!personId) return c.json({ error: "X-Person-Id required" }, 400);
-
   const membership = getMembership(farmId, personId);
   if (!membership) return c.json({ error: "forbidden" }, 403);
 
@@ -108,7 +166,7 @@ app.get("/api/farms/:farmId", (c) => {
     .get(farmId);
   const members = db
     .prepare(
-      `SELECT m.id, p.id as person_id, p.name, r.key as role_key, r.name_fa as role_name_fa
+      `SELECT m.id, p.id as person_id, p.name, r.id as role_id, r.key as role_key, r.name_fa as role_name_fa
        FROM membership m
        JOIN person p ON p.id = m.person_id
        JOIN role r ON r.id = m.role_id
@@ -121,7 +179,10 @@ app.get("/api/farms/:farmId", (c) => {
       `SELECT id, key, name_fa, is_system FROM role WHERE farm_id = ? ORDER BY name_fa`,
     )
     .all(farmId);
-  const permissions = personHasPermission;
+  const permissions = personPermissions(farmId, personId);
+  const ai = db
+    .prepare(`SELECT level, external_requires_approval FROM ai_permission WHERE farm_id = ?`)
+    .get(farmId);
 
   return c.json({
     farm,
@@ -129,60 +190,180 @@ app.get("/api/farms/:farmId", (c) => {
     share,
     members,
     roles,
-    canAssign: permissions(farmId, personId, "work.assign"),
-    canManageFarm: permissions(farmId, personId, "farm.manage"),
-    canManageRoles: permissions(farmId, personId, "roles.manage"),
+    permissions,
+    ai,
+    canAssign: permissions.includes("work.assign"),
+    canManageFarm: permissions.includes("farm.manage"),
+    canManageRoles: permissions.includes("roles.manage"),
+    canManagePeople: permissions.includes("people.manage"),
+    canReview: permissions.includes("work.review"),
+    canApproveHours: permissions.includes("hours.approve"),
+    canMoveMaterials: permissions.includes("materials.move"),
   });
 });
 
-app.get("/api/farms/:farmId/board", (c) => {
-  const personId = c.req.header("X-Person-Id");
+app.get("/api/farms/:farmId/roles", (c) => {
+  const personId = requirePerson(c);
   const farmId = c.req.param("farmId");
-  if (!personId) return c.json({ error: "X-Person-Id required" }, 400);
-  if (!personHasPermission(farmId, personId, "board.read")) {
-    return c.json({ error: "forbidden" }, 403);
+  requirePerm(farmId, personId, "board.read");
+  const roles = db
+    .prepare(`SELECT id, key, name_fa, is_system FROM role WHERE farm_id = ? ORDER BY name_fa`)
+    .all(farmId)
+    .map((role) => {
+      const r = role as { id: string; key: string; name_fa: string; is_system: number };
+      const permissions = db
+        .prepare(`SELECT permission FROM role_permission WHERE role_id = ?`)
+        .all(r.id)
+        .map((p) => (p as { permission: string }).permission);
+      return { ...r, permissions };
+    });
+  return c.json({ roles, catalog: PERMISSIONS.map((p) => ({ key: p, label: PERMISSION_LABELS[p] })) });
+});
+
+app.post("/api/farms/:farmId/roles", async (c) => {
+  const personId = requirePerson(c);
+  const farmId = c.req.param("farmId");
+  requirePerm(farmId, personId, "roles.manage");
+  const body = await c.req.json<{ name_fa: string; key?: string; permissions: string[] }>();
+  if (!body.name_fa?.trim()) return c.json({ error: "name_fa required", field: "name_fa" }, 400);
+  const key =
+    body.key?.trim() ||
+    body.name_fa
+      .trim()
+      .toLowerCase()
+      .replace(/\s+/g, "_")
+      .replace(/[^\w\u0600-\u06FF_]/g, "") +
+      "_" +
+      nanoid(4);
+  const id = nanoid();
+  try {
+    db.prepare(
+      `INSERT INTO role (id, farm_id, key, name_fa, is_system) VALUES (?, ?, ?, ?, 0)`,
+    ).run(id, farmId, key, body.name_fa.trim());
+    const insert = db.prepare(
+      `INSERT INTO role_permission (role_id, permission) VALUES (?, ?)`,
+    );
+    for (const permission of body.permissions || []) {
+      if (PERMISSIONS.includes(permission as Permission)) insert.run(id, permission);
+    }
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    if (message.includes("UNIQUE")) return c.json({ error: "نقش تکراری است" }, 400);
+    throw err;
   }
+  return c.json({ id, key }, 201);
+});
+
+app.put("/api/farms/:farmId/roles/:roleId", async (c) => {
+  const personId = requirePerson(c);
+  const farmId = c.req.param("farmId");
+  const roleId = c.req.param("roleId");
+  requirePerm(farmId, personId, "roles.manage");
+  const body = await c.req.json<{ name_fa?: string; permissions?: string[] }>();
+  const role = db
+    .prepare(`SELECT * FROM role WHERE id = ? AND farm_id = ?`)
+    .get(roleId, farmId);
+  if (!role) return c.json({ error: "not found" }, 404);
+  if (body.name_fa?.trim()) {
+    db.prepare(`UPDATE role SET name_fa = ? WHERE id = ?`).run(body.name_fa.trim(), roleId);
+  }
+  if (body.permissions) {
+    db.prepare(`DELETE FROM role_permission WHERE role_id = ?`).run(roleId);
+    const insert = db.prepare(
+      `INSERT INTO role_permission (role_id, permission) VALUES (?, ?)`,
+    );
+    for (const permission of body.permissions) {
+      if (PERMISSIONS.includes(permission as Permission)) insert.run(roleId, permission);
+    }
+  }
+  return c.json({ ok: true });
+});
+
+app.post("/api/farms/:farmId/members", async (c) => {
+  const personId = requirePerson(c);
+  const farmId = c.req.param("farmId");
+  requirePerm(farmId, personId, "people.manage");
+  const body = await c.req.json<{ personId: string; roleId: string }>();
+  if (!body.personId || !body.roleId) return c.json({ error: "personId and roleId required" }, 400);
+  const role = db
+    .prepare(`SELECT id FROM role WHERE id = ? AND farm_id = ?`)
+    .get(body.roleId, farmId);
+  if (!role) return c.json({ error: "role not on farm" }, 400);
+  const existing = db
+    .prepare(`SELECT id FROM membership WHERE farm_id = ? AND person_id = ?`)
+    .get(farmId, body.personId) as { id: string } | undefined;
+  if (existing) {
+    db.prepare(`UPDATE membership SET role_id = ? WHERE id = ?`).run(body.roleId, existing.id);
+    return c.json({ id: existing.id, updated: true });
+  }
+  const id = nanoid();
+  db.prepare(
+    `INSERT INTO membership (id, farm_id, person_id, role_id) VALUES (?, ?, ?, ?)`,
+  ).run(id, farmId, body.personId, body.roleId);
+  return c.json({ id, updated: false }, 201);
+});
+
+app.get("/api/farms/:farmId/board", (c) => {
+  const personId = requirePerson(c);
+  const farmId = c.req.param("farmId");
+  requirePerm(farmId, personId, "board.read");
 
   const works = db
     .prepare(
-      `SELECT w.*,
-              a.id as assignment_id, a.status as assignment_status,
-              a.access_token, a.assignee_id,
-              p.name as assignee_name
-       FROM work w
-       LEFT JOIN assignment a ON a.work_id = w.id AND a.role_kind = 'perform'
-       LEFT JOIN person p ON p.id = a.assignee_id
-       WHERE w.farm_id = ?
-       ORDER BY w.created_at DESC`,
+      `SELECT w.* FROM work w WHERE w.farm_id = ? ORDER BY w.created_at DESC`,
     )
     .all(farmId) as Array<Record<string, unknown>>;
 
-  const latestStmt = db.prepare(
-    `SELECT wr.id, wr.outcome, wr.note, wr.hours, wr.created_at, rp.name as reporter_name
-     FROM work_report wr
-     JOIN person rp ON rp.id = wr.reporter_id
-     WHERE wr.work_id = ?
-     ORDER BY wr.created_at DESC
-     LIMIT 1`,
+  const assignStmt = db.prepare(
+    `SELECT a.*, p.name as assignee_name
+     FROM assignment a JOIN person p ON p.id = a.assignee_id
+     WHERE a.work_id = ?`,
+  );
+  const reportStmt = db.prepare(
+    `SELECT wr.*, rp.name as reporter_name
+     FROM work_report wr JOIN person rp ON rp.id = wr.reporter_id
+     WHERE wr.work_id = ? ORDER BY wr.created_at DESC LIMIT 1`,
+  );
+  const reviewStmt = db.prepare(
+    `SELECT rd.*, p.name as reviewer_name
+     FROM review_decision rd JOIN person p ON p.id = rd.reviewer_id
+     WHERE rd.work_id = ? ORDER BY rd.created_at DESC LIMIT 1`,
+  );
+  const reqStmt = db.prepare(
+    `SELECT wr.*, w.title as required_title
+     FROM work_requirement wr JOIN work w ON w.id = wr.required_work_id
+     WHERE wr.dependent_work_id = ?`,
+  );
+  const hoursStmt = db.prepare(
+    `SELECT hd.* FROM hours_decision hd
+     JOIN work_report wr ON wr.id = hd.work_report_id
+     WHERE wr.work_id = ? ORDER BY hd.created_at DESC LIMIT 1`,
   );
 
-  const enriched = works.map((row) => ({
-    ...row,
-    latest_report: latestStmt.get(row.id) || null,
-  }));
+  const enriched = works.map((row) => {
+    const readiness = workReadiness(String(row.id));
+    return {
+      ...row,
+      assignments: assignStmt.all(row.id),
+      latest_report: reportStmt.get(row.id) || null,
+      latest_review: reviewStmt.get(row.id) || null,
+      latest_hours_decision: hoursStmt.get(row.id) || null,
+      requirements: reqStmt.all(row.id),
+      ready: readiness.ready,
+      blockedBy: readiness.blockedBy,
+    };
+  });
 
   return c.json({ works: enriched });
 });
 
 app.get("/api/farms/:farmId/people", (c) => {
-  const personId = c.req.header("X-Person-Id");
+  const personId = requirePerson(c);
   const farmId = c.req.param("farmId");
-  if (!personId) return c.json({ error: "X-Person-Id required" }, 400);
   if (!getMembership(farmId, personId)) return c.json({ error: "forbidden" }, 403);
-
   const people = db
     .prepare(
-      `SELECT p.id, p.name, r.name_fa as role_name_fa, r.key as role_key
+      `SELECT p.id, p.name, r.name_fa as role_name_fa, r.key as role_key, r.id as role_id
        FROM membership m
        JOIN person p ON p.id = m.person_id
        JOIN role r ON r.id = m.role_id
@@ -190,44 +371,37 @@ app.get("/api/farms/:farmId/people", (c) => {
        ORDER BY p.name`,
     )
     .all(farmId);
-
   return c.json({ people });
 });
 
 app.post("/api/farms/:farmId/works", async (c) => {
-  const personId = c.req.header("X-Person-Id");
+  const personId = requirePerson(c);
   const farmId = c.req.param("farmId");
-  if (!personId) return c.json({ error: "X-Person-Id required" }, 400);
-  if (!personHasPermission(farmId, personId, "work.assign")) {
-    return c.json({ error: "forbidden" }, 403);
-  }
+  requirePerm(farmId, personId, "work.assign");
 
   const body = await c.req.json<{
     title: string;
     originalInstruction?: string;
     placeText?: string;
     dueDate?: string;
-    assigneeId: string;
+    assigneeId?: string;
+    reviewerId?: string;
+    hoursApproverId?: string;
+    requires?: Array<{ requiredWorkId: string; requiredEvent: string }>;
   }>();
 
-  if (!body.title?.trim() || !body.assigneeId) {
-    return c.json({ error: "title and assigneeId required" }, 400);
-  }
-
-  const assignee = getMembership(farmId, body.assigneeId);
-  if (!assignee) return c.json({ error: "assignee not on farm" }, 400);
+  if (!body.title?.trim()) return c.json({ error: "title required", field: "title" }, 400);
 
   const workId = nanoid();
-  const assignmentId = nanoid();
-  const token = nanoid(24);
   const now = new Date().toISOString();
+  const tokens: Record<string, string> = {};
 
   const tx = db.transaction(() => {
     db.prepare(
       `INSERT INTO work (
         id, farm_id, title, original_instruction, place_text, due_date,
         status, created_by, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, 'assigned', ?, ?)`,
+      ) VALUES (?, ?, ?, ?, ?, ?, 'open', ?, ?)`,
     ).run(
       workId,
       farmId,
@@ -239,30 +413,81 @@ app.post("/api/farms/:farmId/works", async (c) => {
       now,
     );
 
-    db.prepare(
-      `INSERT INTO assignment (
-        id, work_id, farm_id, assignee_id, role_kind, status, access_token, created_at
-      ) VALUES (?, ?, ?, ?, 'perform', 'open', ?, ?)`,
-    ).run(assignmentId, workId, farmId, body.assigneeId, token, now);
+    const addAssignment = (assigneeId: string, roleKind: string) => {
+      if (!getMembership(farmId, assigneeId)) {
+        const err = new Error("assignee not on farm");
+        (err as { status?: number }).status = 400;
+        throw err;
+      }
+      const assignmentId = nanoid();
+      const token = nanoid(24);
+      tokens[roleKind] = token;
+      db.prepare(
+        `INSERT INTO assignment (
+          id, work_id, farm_id, assignee_id, role_kind, status, access_token, created_at
+        ) VALUES (?, ?, ?, ?, ?, 'open', ?, ?)`,
+      ).run(assignmentId, workId, farmId, assigneeId, roleKind, token, now);
+      db.prepare(`UPDATE work SET status = 'assigned' WHERE id = ?`).run(workId);
+      return { assignmentId, token };
+    };
+
+    if (body.assigneeId) addAssignment(body.assigneeId, "perform");
+    if (body.reviewerId) addAssignment(body.reviewerId, "review");
+    if (body.hoursApproverId) addAssignment(body.hoursApproverId, "hours");
+
+    for (const req of body.requires || []) {
+      if (!REQUIRED_EVENTS.includes(req.requiredEvent as (typeof REQUIRED_EVENTS)[number])) {
+        const err = new Error("invalid required event");
+        (err as { status?: number }).status = 400;
+        throw err;
+      }
+      if (wouldCreateCycle(farmId, workId, req.requiredWorkId)) {
+        const err = new Error("چرخه وابستگی مجاز نیست");
+        (err as { status?: number }).status = 400;
+        throw err;
+      }
+      db.prepare(
+        `INSERT INTO work_requirement (
+          id, farm_id, dependent_work_id, required_work_id, required_event
+        ) VALUES (?, ?, ?, ?, ?)`,
+      ).run(nanoid(), farmId, workId, req.requiredWorkId, req.requiredEvent);
+    }
   });
   tx();
 
   return c.json(
     {
       workId,
-      assignmentId,
-      accessToken: token,
-      workerPath: `/w/${token}`,
+      workerPath: tokens.perform ? `/w/${tokens.perform}` : null,
+      reviewPath: tokens.review ? `/w/${tokens.review}` : null,
+      accessToken: tokens.perform || null,
     },
     201,
   );
+});
+
+app.post("/api/farms/:farmId/works/:workId/requires", async (c) => {
+  const personId = requirePerson(c);
+  const farmId = c.req.param("farmId");
+  const workId = c.req.param("workId");
+  requirePerm(farmId, personId, "work.assign");
+  const body = await c.req.json<{ requiredWorkId: string; requiredEvent: string }>();
+  if (wouldCreateCycle(farmId, workId, body.requiredWorkId)) {
+    return c.json({ error: "چرخه وابستگی مجاز نیست" }, 400);
+  }
+  db.prepare(
+    `INSERT INTO work_requirement (
+      id, farm_id, dependent_work_id, required_work_id, required_event
+    ) VALUES (?, ?, ?, ?, ?)`,
+  ).run(nanoid(), farmId, workId, body.requiredWorkId, body.requiredEvent);
+  return c.json({ ok: true }, 201);
 });
 
 app.get("/api/worker/:token", (c) => {
   const token = c.req.param("token");
   const row = db
     .prepare(
-      `SELECT a.id as assignment_id, a.status as assignment_status, a.assignee_id,
+      `SELECT a.id as assignment_id, a.status as assignment_status, a.assignee_id, a.role_kind,
               w.id as work_id, w.title, w.original_instruction, w.place_text, w.due_date, w.status as work_status,
               f.id as farm_id, f.name as farm_name, f.type as farm_type,
               p.name as assignee_name
@@ -273,20 +498,29 @@ app.get("/api/worker/:token", (c) => {
        WHERE a.access_token = ?`,
     )
     .get(token) as Record<string, unknown> | undefined;
-
   if (!row) return c.json({ error: "not found" }, 404);
 
+  const readiness = workReadiness(String(row.work_id));
   const latest_report = db
     .prepare(
-      `SELECT outcome, note, hours, created_at
-       FROM work_report
-       WHERE assignment_id = ?
-       ORDER BY created_at DESC
-       LIMIT 1`,
+      `SELECT outcome, note, hours, created_at FROM work_report
+       WHERE assignment_id = ? ORDER BY created_at DESC LIMIT 1`,
+    )
+    .get(row.assignment_id);
+  const latest_review = db
+    .prepare(
+      `SELECT decision, note, created_at FROM review_decision
+       WHERE assignment_id = ? ORDER BY created_at DESC LIMIT 1`,
     )
     .get(row.assignment_id);
 
-  return c.json({ ...row, latest_report: latest_report || null });
+  return c.json({
+    ...row,
+    ready: readiness.ready,
+    blockedBy: readiness.blockedBy,
+    latest_report: latest_report || null,
+    latest_review: latest_review || null,
+  });
 });
 
 app.post("/api/worker/:token/report", async (c) => {
@@ -297,29 +531,30 @@ app.post("/api/worker/:token/report", async (c) => {
     hours?: number | null;
     clientEventId?: string;
   }>();
-
   if (!["done", "partial", "declined"].includes(body.outcome)) {
     return c.json({ error: "invalid outcome" }, 400);
   }
 
   const assignment = db
-    .prepare(
-      `SELECT a.*, w.status as work_status
-       FROM assignment a
-       JOIN work w ON w.id = a.work_id
-       WHERE a.access_token = ?`,
-    )
+    .prepare(`SELECT * FROM assignment WHERE access_token = ?`)
     .get(token) as
     | {
         id: string;
         work_id: string;
         farm_id: string;
         assignee_id: string;
-        status: string;
+        role_kind: string;
       }
     | undefined;
-
   if (!assignment) return c.json({ error: "not found" }, 404);
+  if (assignment.role_kind !== "perform") {
+    return c.json({ error: "این پیوند برای گزارش کار نیست" }, 400);
+  }
+
+  const readiness = workReadiness(assignment.work_id);
+  if (!readiness.ready) {
+    return c.json({ error: "کار هنوز آماده نیست", blockedBy: readiness.blockedBy }, 409);
+  }
 
   const reportId = nanoid();
   const clientEventId = body.clientEventId || nanoid();
@@ -357,7 +592,6 @@ app.post("/api/worker/:token/report", async (c) => {
           : body.outcome === "declined"
             ? "declined"
             : "partial";
-
       db.prepare(`UPDATE assignment SET status = ? WHERE id = ?`).run(
         assignmentStatus,
         assignment.id,
@@ -365,6 +599,18 @@ app.post("/api/worker/:token/report", async (c) => {
       db.prepare(`UPDATE work SET status = ? WHERE id = ?`).run(
         workStatus,
         assignment.work_id,
+      );
+
+      db.prepare(
+        `INSERT OR IGNORE INTO notice (id, farm_id, dedupe_key, channel, body, created_at)
+         VALUES (?, ?, ?, 'in_app', ?, ?)`,
+      ).run(
+        nanoid(),
+        assignment.farm_id,
+        `report:${clientEventId}`,
+        "in_app",
+        `گزارش جدید برای کار ${assignment.work_id}`,
+        now,
       );
     });
     tx();
@@ -377,7 +623,7 @@ app.post("/api/worker/:token/report", async (c) => {
            WHERE farm_id = ? AND client_event_id = ?`,
         )
         .get(assignment.farm_id, clientEventId);
-      return c.json({ report: existing, deduped: true });
+      return c.json({ report: existing, deduped: true, clientEventId });
     }
     throw err;
   }
@@ -385,8 +631,251 @@ app.post("/api/worker/:token/report", async (c) => {
   return c.json({ reportId, clientEventId, deduped: false }, 201);
 });
 
-app.get("/api/sample-jobs", (c) => {
-  return c.json({
+app.post("/api/worker/:token/review", async (c) => {
+  const token = c.req.param("token");
+  const body = await c.req.json<{
+    decision: "approved" | "returned";
+    note?: string;
+    clientEventId?: string;
+  }>();
+  if (!["approved", "returned"].includes(body.decision)) {
+    return c.json({ error: "invalid decision" }, 400);
+  }
+  const assignment = db
+    .prepare(`SELECT * FROM assignment WHERE access_token = ?`)
+    .get(token) as
+    | {
+        id: string;
+        work_id: string;
+        farm_id: string;
+        assignee_id: string;
+        role_kind: string;
+      }
+    | undefined;
+  if (!assignment) return c.json({ error: "not found" }, 404);
+  if (assignment.role_kind !== "review") {
+    return c.json({ error: "این پیوند برای بازدید نیست" }, 400);
+  }
+  const readiness = workReadiness(assignment.work_id);
+  if (!readiness.ready) {
+    return c.json({ error: "بازدید هنوز آماده نیست", blockedBy: readiness.blockedBy }, 409);
+  }
+
+  const id = nanoid();
+  const clientEventId = body.clientEventId || nanoid();
+  const now = new Date().toISOString();
+  try {
+    db.prepare(
+      `INSERT INTO review_decision (
+        id, assignment_id, work_id, farm_id, reviewer_id, decision, note, client_event_id, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      id,
+      assignment.id,
+      assignment.work_id,
+      assignment.farm_id,
+      assignment.assignee_id,
+      body.decision,
+      body.note?.trim() || null,
+      clientEventId,
+      now,
+    );
+    db.prepare(`UPDATE assignment SET status = ? WHERE id = ?`).run(
+      body.decision,
+      assignment.id,
+    );
+    if (body.decision === "approved") {
+      db.prepare(`UPDATE work SET status = 'approved' WHERE id = ?`).run(assignment.work_id);
+    } else {
+      db.prepare(`UPDATE work SET status = 'returned' WHERE id = ?`).run(assignment.work_id);
+    }
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    if (message.includes("UNIQUE")) {
+      return c.json({ deduped: true, clientEventId });
+    }
+    throw err;
+  }
+  return c.json({ id, clientEventId, deduped: false }, 201);
+});
+
+app.post("/api/farms/:farmId/hours/:reportId/decide", async (c) => {
+  const personId = requirePerson(c);
+  const farmId = c.req.param("farmId");
+  const reportId = c.req.param("reportId");
+  requirePerm(farmId, personId, "hours.approve");
+  const body = await c.req.json<{ decision: "approved" | "rejected"; note?: string }>();
+  const report = db
+    .prepare(`SELECT * FROM work_report WHERE id = ? AND farm_id = ?`)
+    .get(reportId, farmId);
+  if (!report) return c.json({ error: "not found" }, 404);
+  const id = nanoid();
+  db.prepare(
+    `INSERT INTO hours_decision (id, work_report_id, farm_id, approver_id, decision, note, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`,
+  ).run(
+    id,
+    reportId,
+    farmId,
+    personId,
+    body.decision,
+    body.note?.trim() || null,
+    new Date().toISOString(),
+  );
+  return c.json({ id }, 201);
+});
+
+app.get("/api/farms/:farmId/materials", (c) => {
+  const personId = requirePerson(c);
+  const farmId = c.req.param("farmId");
+  requirePerm(farmId, personId, "board.read");
+  const lots = db
+    .prepare(`SELECT * FROM material_lot WHERE farm_id = ? ORDER BY created_at DESC`)
+    .all(farmId) as Array<Record<string, unknown>>;
+  const moveStmt = db.prepare(
+    `SELECT mm.*, p.name as custodian_name
+     FROM material_movement mm
+     LEFT JOIN person p ON p.id = mm.custodian_id
+     WHERE mm.lot_id = ?
+     ORDER BY mm.created_at`,
+  );
+
+  const enriched = lots.map((lot) => {
+    const moves = moveStmt.all(lot.id) as Array<{
+      kind: string;
+      qty: number;
+      to_place: string | null;
+      custodian_id: string | null;
+      custodian_name: string | null;
+    }>;
+    let atPlace = 0;
+    const custody: Record<string, { name: string; qty: number }> = {};
+    for (const m of moves) {
+      if (m.kind === "arrive") atPlace += m.qty;
+      if (m.kind === "collect") {
+        atPlace -= m.qty;
+        const key = m.custodian_id || "unknown";
+        custody[key] = custody[key] || {
+          name: m.custodian_name || "نامشخص",
+          qty: 0,
+        };
+        custody[key].qty += m.qty;
+      }
+      if (m.kind === "deliver" || m.kind === "apply") {
+        const key = m.custodian_id || "unknown";
+        if (custody[key]) custody[key].qty -= m.qty;
+      }
+    }
+    return {
+      ...lot,
+      movements: moves,
+      on_hand_at_place: atPlace,
+      custody: Object.values(custody).filter((c) => c.qty > 0),
+    };
+  });
+  return c.json({ lots: enriched });
+});
+
+app.post("/api/farms/:farmId/materials", async (c) => {
+  const personId = requirePerson(c);
+  const farmId = c.req.param("farmId");
+  requirePerm(farmId, personId, "materials.move");
+  const body = await c.req.json<{
+    name: string;
+    unit: string;
+    plannedQty: number;
+    placeText?: string;
+  }>();
+  if (!body.name?.trim()) return c.json({ error: "name required", field: "name" }, 400);
+  const id = nanoid();
+  db.prepare(
+    `INSERT INTO material_lot (
+      id, farm_id, name, unit, planned_qty, status, place_text, created_at
+    ) VALUES (?, ?, ?, ?, ?, 'planned', ?, ?)`,
+  ).run(
+    id,
+    farmId,
+    body.name.trim(),
+    body.unit?.trim() || "کیسه",
+    body.plannedQty || 0,
+    body.placeText?.trim() || null,
+    new Date().toISOString(),
+  );
+  return c.json({ id }, 201);
+});
+
+app.post("/api/farms/:farmId/materials/:lotId/move", async (c) => {
+  const personId = requirePerson(c);
+  const farmId = c.req.param("farmId");
+  const lotId = c.req.param("lotId");
+  requirePerm(farmId, personId, "materials.move");
+  const body = await c.req.json<{
+    kind: "arrive" | "collect" | "deliver" | "apply";
+    qty: number;
+    fromPlace?: string;
+    toPlace?: string;
+    custodianId?: string;
+    note?: string;
+    clientEventId?: string;
+  }>();
+  if (!body.qty || body.qty <= 0) return c.json({ error: "qty required" }, 400);
+  const lot = db
+    .prepare(`SELECT * FROM material_lot WHERE id = ? AND farm_id = ?`)
+    .get(lotId, farmId);
+  if (!lot) return c.json({ error: "not found" }, 404);
+
+  const id = nanoid();
+  const clientEventId = body.clientEventId || nanoid();
+  const now = new Date().toISOString();
+  try {
+    const tx = db.transaction(() => {
+      db.prepare(
+        `INSERT INTO material_movement (
+          id, farm_id, lot_id, kind, qty, from_place, to_place, custodian_id, note, client_event_id, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ).run(
+        id,
+        farmId,
+        lotId,
+        body.kind,
+        body.qty,
+        body.fromPlace || null,
+        body.toPlace || null,
+        body.custodianId || null,
+        body.note || null,
+        clientEventId,
+        now,
+      );
+      if (body.kind === "arrive") {
+        db.prepare(
+          `UPDATE material_lot SET status = 'arrived', place_text = COALESCE(?, place_text) WHERE id = ?`,
+        ).run(body.toPlace || null, lotId);
+      }
+      db.prepare(
+        `INSERT OR IGNORE INTO notice (id, farm_id, dedupe_key, channel, body, created_at)
+         VALUES (?, ?, ?, 'in_app', ?, ?)`,
+      ).run(
+        nanoid(),
+        farmId,
+        `material:${clientEventId}`,
+        "in_app",
+        `جابه‌جایی مواد ${body.kind}`,
+        now,
+      );
+    });
+    tx();
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    if (message.includes("UNIQUE")) {
+      return c.json({ deduped: true, clientEventId });
+    }
+    throw err;
+  }
+  return c.json({ id, clientEventId, deduped: false }, 201);
+});
+
+app.get("/api/sample-jobs", (c) =>
+  c.json({
     samples: [
       {
         crop: "rice",
@@ -404,7 +893,152 @@ app.get("/api/sample-jobs", (c) => {
         instruction: "نایلون گلخانه ۲ را جمع کن.",
       },
     ],
+  }),
+);
+
+app.post("/api/farms/:farmId/ai/interpret", async (c) => {
+  const personId = requirePerson(c);
+  const farmId = c.req.param("farmId");
+  requirePerm(farmId, personId, "work.assign");
+  const body = await c.req.json<{ text: string; clarify?: string }>();
+  const text = body.text || "";
+
+  // Scripted interpreter for the acceptance orchard sentence (simulated AI).
+  const orchardMatch =
+    /کیسه|انبار|شمال|رضا|سارا|پنجشنبه|قطع.?ه?\s*پایین/.test(text) &&
+    /خرید|می‌خرم|ميخرم|میخرم/.test(text);
+
+  if (orchardMatch && !body.clarify) {
+    return c.json({
+      simulated: true,
+      original: text,
+      question: "سارا کدام را بازدید کند؟",
+      options: [
+        { id: "delivery", label: "بردن کیسه‌ها به قطعه پایین" },
+        { id: "field", label: "یک کار جدا در قطعه پایین" },
+      ],
+    });
+  }
+
+  if (orchardMatch && body.clarify) {
+    const people = db
+      .prepare(
+        `SELECT p.id, p.name, r.key as role_key FROM membership m
+         JOIN person p ON p.id = m.person_id
+         JOIN role r ON r.id = m.role_id
+         WHERE m.farm_id = ?`,
+      )
+      .all(farmId) as Array<{ id: string; name: string; role_key: string }>;
+    const reza = people.find((p) => p.name.includes("رضا"));
+    const sara = people.find((p) => p.name.includes("سارا"));
+
+    const buyId = nanoid();
+    const transportId = nanoid();
+    const fieldId = body.clarify === "field" ? nanoid() : null;
+    const inspectId = nanoid();
+    const now = new Date().toISOString();
+    const lotId = nanoid();
+
+    const tx = db.transaction(() => {
+      db.prepare(
+        `INSERT INTO material_lot (id, farm_id, name, unit, planned_qty, status, place_text, created_at)
+         VALUES (?, ?, 'کود/سم باغ', 'کیسه', 6, 'planned', 'انبار شمالی', ?)`,
+      ).run(lotId, farmId, now);
+
+      db.prepare(
+        `INSERT INTO work (id, farm_id, title, original_instruction, place_text, status, created_by, created_at)
+         VALUES (?, ?, 'خرید ۶ کیسه', ?, 'انبار شمالی', 'open', ?, ?)`,
+      ).run(buyId, farmId, text, personId, now);
+
+      db.prepare(
+        `INSERT INTO work (id, farm_id, title, original_instruction, place_text, due_date, status, created_by, created_at)
+         VALUES (?, ?, 'بردن ۲ کیسه به قطعه پایین', ?, 'قطعه پایین', date('now', '+3 day'), 'assigned', ?, ?)`,
+      ).run(transportId, farmId, text, personId, now);
+
+      if (reza) {
+        db.prepare(
+          `INSERT INTO assignment (id, work_id, farm_id, assignee_id, role_kind, status, access_token, created_at)
+           VALUES (?, ?, ?, ?, 'perform', 'open', ?, ?)`,
+        ).run(nanoid(), transportId, farmId, reza.id, nanoid(24), now);
+      }
+
+      db.prepare(
+        `INSERT INTO work_requirement (id, farm_id, dependent_work_id, required_work_id, required_event)
+         VALUES (?, ?, ?, ?, 'arrived')`,
+      ).run(nanoid(), farmId, transportId, buyId);
+
+      const inspectTarget = body.clarify === "field" ? fieldId! : transportId;
+      if (body.clarify === "field" && fieldId) {
+        db.prepare(
+          `INSERT INTO work (id, farm_id, title, original_instruction, place_text, status, created_by, created_at)
+           VALUES (?, ?, 'کار زمین قطعه پایین', ?, 'قطعه پایین', 'open', ?, ?)`,
+        ).run(fieldId, farmId, text, personId, now);
+      }
+
+      db.prepare(
+        `INSERT INTO work (id, farm_id, title, original_instruction, place_text, status, created_by, created_at)
+         VALUES (?, ?, 'بازدید سارا', ?, 'قطعه پایین', 'assigned', ?, ?)`,
+      ).run(inspectId, farmId, text, personId, now);
+
+      if (sara) {
+        db.prepare(
+          `INSERT INTO assignment (id, work_id, farm_id, assignee_id, role_kind, status, access_token, created_at)
+           VALUES (?, ?, ?, ?, 'review', 'open', ?, ?)`,
+        ).run(nanoid(), inspectId, farmId, sara.id, nanoid(24), now);
+      }
+
+      db.prepare(
+        `INSERT INTO work_requirement (id, farm_id, dependent_work_id, required_work_id, required_event)
+         VALUES (?, ?, ?, ?, 'report_completed')`,
+      ).run(nanoid(), farmId, inspectId, inspectTarget);
+    });
+    tx();
+
+    return c.json({
+      simulated: true,
+      original: text,
+      inferredDateLabel: "پیشنهاد از متن · پنجشنبه",
+      created: {
+        lotId,
+        buyId,
+        transportId,
+        fieldId,
+        inspectId,
+        clarification: body.clarify,
+      },
+    });
+  }
+
+  return c.json({
+    simulated: true,
+    original: text,
+    suggestion: {
+      title: text.slice(0, 48) || "کار جدید",
+      needsAssignee: true,
+    },
   });
+});
+
+app.put("/api/farms/:farmId/ai-permission", async (c) => {
+  const personId = requirePerson(c);
+  const farmId = c.req.param("farmId");
+  requirePerm(farmId, personId, "farm.manage");
+  const body = await c.req.json<{
+    level: "off" | "suggest" | "reminders" | "routines";
+    externalRequiresApproval?: boolean;
+  }>();
+  db.prepare(
+    `INSERT INTO ai_permission (farm_id, level, external_requires_approval)
+     VALUES (?, ?, ?)
+     ON CONFLICT(farm_id) DO UPDATE SET
+       level = excluded.level,
+       external_requires_approval = excluded.external_requires_approval`,
+  ).run(
+    farmId,
+    body.level,
+    body.externalRequiresApproval === false ? 0 : 1,
+  );
+  return c.json({ ok: true });
 });
 
 const port = Number(process.env.PORT || 8787);

@@ -143,6 +143,54 @@ a {
   color: var(--ink);
 }
 
+.field input.invalid,
+.field textarea.invalid,
+.field select.invalid {
+  border-color: var(--danger);
+  background: #fff5f5;
+  outline: 2px solid color-mix(in srgb, var(--danger) 25%, transparent);
+}
+
+.field-error {
+  color: var(--danger);
+  font-size: 0.82rem;
+  margin: 0;
+}
+
+.nav-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 12px;
+}
+
+.nav-tabs a {
+  text-decoration: none;
+  border-radius: 999px;
+  padding: 6px 12px;
+  border: 1px solid var(--line);
+  background: #fff;
+  font-size: 0.85rem;
+}
+
+.nav-tabs a.active {
+  background: var(--farm-accent);
+  border-color: var(--farm-accent);
+  color: #fff;
+}
+
+.check-grid {
+  display: grid;
+  gap: 6px;
+}
+
+.check-grid label {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  font-size: 0.9rem;
+}
+
 .field textarea {
   min-height: 96px;
   resize: vertical;

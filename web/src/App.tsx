@@ -9,6 +9,7 @@ import {
   BrowserRouter,
   Link,
   Navigate,
+  NavLink,
   Route,
   Routes,
   useNavigate,
@@ -25,6 +26,28 @@ import { formatJalali, formatJalaliDay, toPersianDigits } from "./dates";
 import { loadFarmId, loadPersonId, saveFarmId, savePersonId } from "./demoStore";
 import { FarmLogo } from "./FarmLogo";
 import { applyFarmTheme, FARM_TYPE_LABELS } from "./farmTheme";
+import { enqueueOutbox, flushOutbox, loadOutbox } from "./outbox";
+
+function outcomeLabel(outcome: string) {
+  if (outcome === "done" || outcome === "completed") return "انجام شد";
+  if (outcome === "partial") return "بخشی انجام شد";
+  if (outcome === "declined") return "انجام نشد";
+  if (outcome === "approved") return "تأیید شد";
+  if (outcome === "returned" || outcome === "rejected") return "برگشت";
+  return outcome;
+}
+
+function eventLabel(event: string) {
+  const map: Record<string, string> = {
+    report_completed: "گزارش اتمام",
+    arrived: "رسیدن بار",
+    delivered: "تحویل",
+    approved: "تأیید بازدید",
+    accepted: "پذیرش کار",
+    window_opened: "شروع بازه زمانی",
+  };
+  return map[event] || event;
+}
 
 function DemoShell({
   people,
@@ -50,11 +73,24 @@ function DemoShell({
     applyFarmTheme(activeFarm?.type ?? null);
   }, [activeFarm?.type]);
 
+  useEffect(() => {
+    const onOnline = () => {
+      void flushOutbox();
+    };
+    window.addEventListener("online", onOnline);
+    void flushOutbox();
+    return () => window.removeEventListener("online", onOnline);
+  }, []);
+
   return (
     <div className="app-shell" dir="rtl">
       <div className="topbar">
         <div className="brand">
-          {activeFarm ? <FarmLogo type={activeFarm.type} size={40} /> : <FarmLogo type="mixed" size={40} />}
+          {activeFarm ? (
+            <FarmLogo type={activeFarm.type} size={40} />
+          ) : (
+            <FarmLogo type="mixed" size={40} />
+          )}
           <div>
             <h1>سپردن</h1>
             <p>{activeFarm ? activeFarm.name : "مدیریت کار مزرعه"}</p>
@@ -96,6 +132,19 @@ function DemoShell({
         )}
       </div>
 
+      {farmId && !hideFarmSwitch && (
+        <nav className="nav-tabs">
+          <NavLink to={`/farm/${farmId}`} end>
+            تابلو
+          </NavLink>
+          <NavLink to={`/farm/${farmId}/assign`}>سپردن</NavLink>
+          <NavLink to={`/farm/${farmId}/roles`}>نقش‌ها</NavLink>
+          <NavLink to={`/farm/${farmId}/people`}>افراد</NavLink>
+          <NavLink to={`/farm/${farmId}/materials`}>مواد</NavLink>
+          <NavLink to={`/farm/${farmId}/ai`}>دستیار</NavLink>
+        </nav>
+      )}
+
       {children}
     </div>
   );
@@ -111,16 +160,15 @@ function FarmsHome({
   setFarmId: (id: string) => void;
 }) {
   const navigate = useNavigate();
-
   return (
     <div className="stack">
       <section className="panel">
         <h2>مزرعه‌های من</h2>
         <p className="muted">
-          یک مزرعه را باز کنید یا مزرعه تازه‌ای بسازید. نوع مزرعه، لوگو و رنگ را مشخص می‌کند.
+          هر مزرعه نقش جدا دارد. ادمین لزوماً مالک یا مدیر نیست — دسترسی را او
+          تنظیم می‌کند.
         </p>
       </section>
-
       <div className="stack">
         {farms.map((farm) => (
           <button
@@ -148,11 +196,10 @@ function FarmsHome({
           </button>
         ))}
       </div>
-
       <Link className="btn block" to="/farms/new" style={{ textAlign: "center" }}>
         مزرعه جدید
       </Link>
-      <p className="muted">نمایش به‌عنوان: شناسه {personId}</p>
+      <p className="muted">نمایش به‌عنوان: {personId}</p>
     </div>
   );
 }
@@ -168,25 +215,33 @@ function CreateFarmPage({
 }) {
   const navigate = useNavigate();
   const [name, setName] = useState("");
+  const [touched, setTouched] = useState(false);
   const [type, setType] = useState<FarmType>("orchard");
   const [managerId, setManagerId] = useState("");
+  const [adminId, setAdminId] = useState("");
   const [revenueA, setRevenueA] = useState(50);
   const [note, setNote] = useState("نصف‌نصف");
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
-
-  const managers = people.filter((p) => p.id !== personId);
+  const nameMissing = !name.trim();
+  const others = people.filter((p) => p.id !== personId);
   const types = Object.keys(FARM_TYPE_LABELS) as FarmType[];
 
   async function submit(e: FormEvent) {
     e.preventDefault();
+    setTouched(true);
+    if (nameMissing) {
+      setError("نام مزرعه لازم است");
+      return;
+    }
     setSaving(true);
     setError(null);
     try {
       const { id } = await api.createFarm(personId, {
-        name,
+        name: name.trim(),
         type,
         managerId: managerId || null,
+        adminId: adminId || null,
         revenueA,
         revenueB: 100 - revenueA,
         shareNote: managerId ? note : undefined,
@@ -201,18 +256,29 @@ function CreateFarmPage({
   }
 
   return (
-    <form className="stack" onSubmit={submit}>
+    <form className="stack" onSubmit={submit} noValidate>
       <section className="panel">
         <h2>مزرعه جدید</h2>
-        <p className="muted">شما مالک می‌شوید. نوع مزرعه لوگو و تم را می‌سازد.</p>
+        <p className="muted">
+          شما مالک می‌شوید. ادمین جداگانه می‌تواند نقش‌ها را بسازد. مدیر برای سهم
+          اختیاری است.
+        </p>
       </section>
-
       <section className="panel stack">
         <div className="field">
           <label>نام مزرعه</label>
-          <input value={name} onChange={(e) => setName(e.target.value)} required />
+          <input
+            className={touched && nameMissing ? "invalid" : undefined}
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            onBlur={() => setTouched(true)}
+            placeholder="مثلاً باغ احمدی"
+            aria-invalid={touched && nameMissing}
+          />
+          {touched && nameMissing && (
+            <p className="field-error">نام مزرعه را بنویسید تا بتوانید ایجاد کنید</p>
+          )}
         </div>
-
         <div className="field">
           <label>نوع مزرعه</label>
           <div className="stack">
@@ -226,30 +292,38 @@ function CreateFarmPage({
                 <FarmLogo type={t} size={40} />
                 <div className="meta">
                   <strong>{FARM_TYPE_LABELS[t]}</strong>
-                  <span className="muted">{t}</span>
                 </div>
               </button>
             ))}
           </div>
         </div>
-
         <div className="field">
-          <label>مدیر (اختیاری)</label>
-          <select value={managerId} onChange={(e) => setManagerId(e.target.value)}>
-            <option value="">بدون مدیر</option>
-            {managers.map((p) => (
+          <label>ادمین (اختیاری — تنظیم دسترسی)</label>
+          <select value={adminId} onChange={(e) => setAdminId(e.target.value)}>
+            <option value="">خودم ادمین هم باشم</option>
+            {others.map((p) => (
               <option key={p.id} value={p.id}>
                 {p.name}
               </option>
             ))}
           </select>
         </div>
-
+        <div className="field">
+          <label>مدیر / شریک سهم (اختیاری)</label>
+          <select value={managerId} onChange={(e) => setManagerId(e.target.value)}>
+            <option value="">بدون مدیر</option>
+            {others.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name}
+              </option>
+            ))}
+          </select>
+        </div>
         {managerId && (
           <>
             <div className="field">
               <label>
-                سهم درآمد مالک: {toPersianDigits(revenueA)} — مدیر:{" "}
+                سهم درآمد مالک {toPersianDigits(revenueA)} / مدیر{" "}
                 {toPersianDigits(100 - revenueA)}
               </label>
               <input
@@ -266,9 +340,8 @@ function CreateFarmPage({
             </div>
           </>
         )}
-
         {error && <p className="error">{error}</p>}
-        <button className="btn" disabled={saving || !name.trim()} type="submit">
+        <button className="btn" disabled={saving} type="submit">
           ایجاد مزرعه
         </button>
         <Link className="btn ghost" to="/" style={{ textAlign: "center" }}>
@@ -279,48 +352,22 @@ function CreateFarmPage({
   );
 }
 
-function outcomeLabel(outcome: string) {
-  if (outcome === "done") return "انجام شد";
-  if (outcome === "partial") return "بخشی انجام شد";
-  if (outcome === "declined") return "انجام نشد";
-  return outcome;
-}
-
-function statusClass(status: string) {
-  if (status === "completed" || status === "done") return "status-done";
-  if (status === "partial") return "status-partial";
-  if (status === "declined") return "status-declined";
-  return "";
-}
-
 function BoardPage({ personId, farmId }: { personId: string; farmId: string }) {
   const navigate = useNavigate();
   const [works, setWorks] = useState<WorkCard[]>([]);
-  const [farmName, setFarmName] = useState("");
-  const [farmType, setFarmType] = useState<FarmType>("mixed");
-  const [roleName, setRoleName] = useState("");
-  const [shareLine, setShareLine] = useState<string | null>(null);
-  const [canAssign, setCanAssign] = useState(false);
+  const [detail, setDetail] = useState<Awaited<ReturnType<typeof api.farm>> | null>(
+    null,
+  );
   const [error, setError] = useState<string | null>(null);
 
   async function refresh() {
     try {
-      const [detail, board] = await Promise.all([
+      const [d, board] = await Promise.all([
         api.farm(personId, farmId),
         api.board(personId, farmId),
       ]);
-      setFarmName(detail.farm.name);
-      setFarmType(detail.farm.type);
-      setRoleName(detail.membership.role_name_fa);
-      setCanAssign(detail.canAssign);
-      applyFarmTheme(detail.farm.type);
-      if (detail.share?.party_b_name) {
-        setShareLine(
-          `${detail.share.party_a_name} و ${detail.share.party_b_name} · سهم درآمد ${toPersianDigits(detail.share.revenue_a)}/${toPersianDigits(detail.share.revenue_b)} · ${detail.share.note || ""}`,
-        );
-      } else {
-        setShareLine(null);
-      }
+      setDetail(d);
+      applyFarmTheme(d.farm.type);
       setWorks(board.works);
       setError(null);
     } catch (err) {
@@ -332,16 +379,21 @@ function BoardPage({ personId, farmId }: { personId: string; farmId: string }) {
     void refresh();
   }, [personId, farmId]);
 
+  if (!detail) {
+    return <p className="muted">{error || "در حال بارگذاری…"}</p>;
+  }
+
   return (
     <div className="stack">
       <section className="panel">
         <div className="row" style={{ justifyContent: "space-between" }}>
           <div className="row">
-            <FarmLogo type={farmType} size={48} />
+            <FarmLogo type={detail.farm.type} size={48} />
             <div>
-              <h2 style={{ margin: 0 }}>{farmName}</h2>
+              <h2 style={{ margin: 0 }}>{detail.farm.name}</h2>
               <p className="muted" style={{ margin: 0 }}>
-                {FARM_TYPE_LABELS[farmType]} · نقش شما: {roleName}
+                {FARM_TYPE_LABELS[detail.farm.type]} · نقش شما:{" "}
+                {detail.membership.role_name_fa}
               </p>
             </div>
           </div>
@@ -349,14 +401,24 @@ function BoardPage({ personId, farmId }: { personId: string; farmId: string }) {
             مزرعه‌ها
           </Link>
         </div>
-        {shareLine && <p className="chip" style={{ marginTop: 10 }}>{shareLine}</p>}
+        {detail.share?.party_b_name && (
+          <p className="chip" style={{ marginTop: 10 }}>
+            {detail.share.party_a_name} و {detail.share.party_b_name} · سهم{" "}
+            {toPersianDigits(detail.share.revenue_a)}/
+            {toPersianDigits(detail.share.revenue_b)}
+          </p>
+        )}
       </section>
 
       <section className="panel">
         <h3>امروز چه کار را می‌سپارید؟</h3>
-        <p className="muted">اسم شخص و خود کار کافی است. لازم نیست قطعه‌ها را از قبل بنویسید.</p>
-        {canAssign ? (
-          <button className="btn block" type="button" onClick={() => navigate(`/farm/${farmId}/assign`)}>
+        <p className="muted">اسم شخص و خود کار کافی است.</p>
+        {detail.canAssign ? (
+          <button
+            className="btn block"
+            type="button"
+            onClick={() => navigate(`/farm/${farmId}/assign`)}
+          >
             سپردن کار
           </button>
         ) : (
@@ -365,47 +427,106 @@ function BoardPage({ personId, farmId }: { personId: string; farmId: string }) {
       </section>
 
       <section className="stack">
-        <h3 style={{ margin: "4px 2px" }}>کارهای سپرده‌شده</h3>
+        <h3 style={{ margin: "4px 2px" }}>تابلو کارها</h3>
         {error && <p className="error">{error}</p>}
-        {works.length === 0 && <p className="muted">هنوز کاری سپرده نشده.</p>}
-        {works.map((work) => (
-          <article key={work.id} className="work-card" style={{ cursor: "default" }}>
-            <div className="meta" style={{ width: "100%" }}>
-              <div className="row" style={{ justifyContent: "space-between" }}>
-                <strong>{work.title}</strong>
-                <span className={statusClass(work.status)}>{work.status === "assigned" ? "سپرده‌شده" : outcomeLabel(work.latest_report?.outcome || work.status)}</span>
-              </div>
-              {work.assignee_name && (
-                <span className="muted">به: {work.assignee_name}</span>
-              )}
-              {work.due_date && (
-                <span className="muted">{formatJalaliDay(work.due_date)}</span>
-              )}
-              {work.original_instruction && (
-                <span className="muted">گفته شما: {work.original_instruction}</span>
-              )}
-              {work.latest_report && (
-                <div style={{ marginTop: 8 }}>
-                  <strong className={statusClass(work.latest_report.outcome)}>
-                    {work.latest_report.reporter_name} گزارش داد · {outcomeLabel(work.latest_report.outcome)}
-                  </strong>
-                  <div className="muted">{formatJalali(work.latest_report.created_at)}</div>
-                  {work.latest_report.note && <div>{work.latest_report.note}</div>}
-                  {work.latest_report.hours != null && (
+        {works.length === 0 && <p className="muted">هنوز کاری نیست.</p>}
+        {works.map((work) => {
+          const perform = work.assignments.find((a) => a.role_kind === "perform");
+          return (
+            <article key={work.id} className="work-card" style={{ cursor: "default" }}>
+              <div className="meta" style={{ width: "100%" }}>
+                <div className="row" style={{ justifyContent: "space-between" }}>
+                  <strong>{work.title}</strong>
+                  <span className={work.ready ? "status-done" : "status-partial"}>
+                    {work.ready ? "آماده" : "مسدود"}
+                  </span>
+                </div>
+                {!work.ready &&
+                  work.blockedBy.map((b) => (
+                    <span key={b.requiredWorkId + b.requiredEvent} className="muted">
+                      منتظر {eventLabel(b.requiredEvent)} · {b.requiredTitle}
+                    </span>
+                  ))}
+                {perform && <span className="muted">به: {perform.assignee_name}</span>}
+                {work.due_date && (
+                  <span className="muted">{formatJalaliDay(work.due_date)}</span>
+                )}
+                {work.original_instruction && (
+                  <span className="muted">گفته شما: {work.original_instruction}</span>
+                )}
+                {work.latest_report && (
+                  <div style={{ marginTop: 8 }}>
+                    <strong>
+                      {work.latest_report.reporter_name} ·{" "}
+                      {outcomeLabel(work.latest_report.outcome)}
+                    </strong>
                     <div className="muted">
-                      {toPersianDigits(work.latest_report.hours)} ساعت، هنوز تأیید نشده
+                      {formatJalali(work.latest_report.created_at)}
                     </div>
-                  )}
-                </div>
-              )}
-              {work.access_token && canAssign && !work.latest_report && (
-                <div className="link-box" style={{ marginTop: 8 }}>
-                  پیوند کارگر: {window.location.origin}/w/{work.access_token}
-                </div>
-              )}
-            </div>
-          </article>
-        ))}
+                    {work.latest_report.note && <div>{work.latest_report.note}</div>}
+                    {work.latest_report.hours != null && (
+                      <div className="row" style={{ marginTop: 6 }}>
+                        <span className="muted">
+                          {toPersianDigits(work.latest_report.hours)} ساعت
+                          {work.latest_hours_decision
+                            ? ` · ${outcomeLabel(work.latest_hours_decision.decision)}`
+                            : " · هنوز تأیید نشده"}
+                        </span>
+                        {detail.canApproveHours && !work.latest_hours_decision && (
+                          <>
+                            <button
+                              className="btn secondary"
+                              type="button"
+                              onClick={() =>
+                                void api
+                                  .decideHours(
+                                    personId,
+                                    farmId,
+                                    work.latest_report!.id,
+                                    "approved",
+                                  )
+                                  .then(refresh)
+                              }
+                            >
+                              تأیید ساعت
+                            </button>
+                            <button
+                              className="btn ghost"
+                              type="button"
+                              onClick={() =>
+                                void api
+                                  .decideHours(
+                                    personId,
+                                    farmId,
+                                    work.latest_report!.id,
+                                    "rejected",
+                                  )
+                                  .then(refresh)
+                              }
+                            >
+                              رد ساعت
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+                {work.latest_review && (
+                  <div className="muted" style={{ marginTop: 6 }}>
+                    بازدید: {work.latest_review.reviewer_name} ·{" "}
+                    {outcomeLabel(work.latest_review.decision)}
+                  </div>
+                )}
+                {perform?.access_token && detail.canAssign && (
+                  <div className="link-box" style={{ marginTop: 8 }}>
+                    پیوند کارگر: {window.location.origin}/w/{perform.access_token}
+                  </div>
+                )}
+              </div>
+            </article>
+          );
+        })}
       </section>
     </div>
   );
@@ -415,22 +536,35 @@ function AssignPage({ personId, farmId }: { personId: string; farmId: string }) 
   const navigate = useNavigate();
   const [instruction, setInstruction] = useState("");
   const [title, setTitle] = useState("");
+  const [touched, setTouched] = useState(false);
   const [placeText, setPlaceText] = useState("");
   const [dueDate, setDueDate] = useState("");
   const [assigneeId, setAssigneeId] = useState("");
-  const [people, setPeople] = useState<{ id: string; name: string }[]>([]);
-  const [samples, setSamples] = useState<{ crop: string; title: string; instruction: string }[]>([]);
+  const [reviewerId, setReviewerId] = useState("");
+  const [requireWorkId, setRequireWorkId] = useState("");
+  const [requireEvent, setRequireEvent] = useState("report_completed");
+  const [people, setPeople] = useState<
+    { id: string; name: string; role_key: string }[]
+  >([]);
+  const [works, setWorks] = useState<WorkCard[]>([]);
+  const [samples, setSamples] = useState<
+    { crop: string; title: string; instruction: string }[]
+  >([]);
   const [createdLink, setCreatedLink] = useState<string | null>(null);
+  const [reviewLink, setReviewLink] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const missingText = !instruction.trim() && !title.trim();
 
   useEffect(() => {
     void Promise.all([
       api.farmPeople(personId, farmId),
       api.samples(),
-    ]).then(([peopleRes, sampleRes]) => {
+      api.board(personId, farmId),
+    ]).then(([peopleRes, sampleRes, board]) => {
       setPeople(peopleRes.people);
       setSamples(sampleRes.samples);
+      setWorks(board.works);
       const worker = peopleRes.people.find((p) => p.role_key === "worker");
       if (worker) setAssigneeId(worker.id);
     });
@@ -438,19 +572,37 @@ function AssignPage({ personId, farmId }: { personId: string; farmId: string }) 
 
   async function submit(e: FormEvent) {
     e.preventDefault();
+    setTouched(true);
+    if (missingText) {
+      setError("عنوان یا متن کار لازم است");
+      return;
+    }
     setSaving(true);
     setError(null);
     try {
       const result = await api.createWork(personId, farmId, {
         title: title.trim() || instruction.trim().slice(0, 48),
-        originalInstruction: instruction.trim(),
+        originalInstruction: instruction.trim() || title.trim(),
         placeText: placeText.trim() || undefined,
         dueDate: dueDate || undefined,
-        assigneeId,
+        assigneeId: assigneeId || undefined,
+        reviewerId: reviewerId || undefined,
+        requires:
+          requireWorkId && requireEvent
+            ? [{ requiredWorkId: requireWorkId, requiredEvent: requireEvent }]
+            : undefined,
       });
-      const link = `${window.location.origin}${result.workerPath}`;
-      setCreatedLink(link);
-      await navigator.clipboard?.writeText(link).catch(() => undefined);
+      if (result.workerPath) {
+        const link = `${window.location.origin}${result.workerPath}`;
+        setCreatedLink(link);
+        await navigator.clipboard?.writeText(link).catch(() => undefined);
+      }
+      if (result.reviewPath) {
+        setReviewLink(`${window.location.origin}${result.reviewPath}`);
+      }
+      if (!result.workerPath && !result.reviewPath) {
+        navigate(`/farm/${farmId}`);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : "خطا");
     } finally {
@@ -458,29 +610,39 @@ function AssignPage({ personId, farmId }: { personId: string; farmId: string }) 
     }
   }
 
-  if (createdLink) {
+  if (createdLink || reviewLink) {
     return (
       <section className="panel stack">
-        <h2>کار سپرده شد</h2>
-        <p className="muted">پیوند را برای طرف مقابل بفرستید. در حالت نمایشی اینجا کپی شده است.</p>
-        <div className="link-box">{createdLink}</div>
-        <a className="btn secondary" href={createdLink}>
-          باز کردن صفحه کارگر
-        </a>
+        <h2>کار ساخته شد</h2>
+        {createdLink && (
+          <>
+            <div className="link-box">{createdLink}</div>
+            <a className="btn secondary" href={createdLink}>
+              صفحه کارگر
+            </a>
+          </>
+        )}
+        {reviewLink && (
+          <>
+            <div className="link-box">بازدید: {reviewLink}</div>
+            <a className="btn secondary" href={reviewLink}>
+              صفحه بازدید
+            </a>
+          </>
+        )}
         <button className="btn" type="button" onClick={() => navigate(`/farm/${farmId}`)}>
-          بازگشت به تابلو
+          تابلو
         </button>
       </section>
     );
   }
 
   return (
-    <form className="stack" onSubmit={submit}>
+    <form className="stack" onSubmit={submit} noValidate>
       <section className="panel">
-        <h2>کار را بگویید</h2>
-        <p className="muted">گفته شما زیر کار می‌ماند.</p>
+        <h2>سپردن کار</h2>
+        <p className="muted">می‌توانید بازدیدکننده و پیش‌نیاز هم بگذارید.</p>
       </section>
-
       <section className="panel stack">
         <div className="sample-row">
           {samples.map((s) => (
@@ -493,36 +655,43 @@ function AssignPage({ personId, farmId }: { personId: string; farmId: string }) 
                 setTitle(s.title);
               }}
             >
-              نمونه {s.crop === "rice" ? "شالی" : s.crop === "orchard" ? "باغ" : "صیفی"}
+              نمونه{" "}
+              {s.crop === "rice" ? "شالی" : s.crop === "orchard" ? "باغ" : "صیفی"}
             </button>
           ))}
         </div>
-
         <div className="field">
-          <label>دستور به زبان خودتان</label>
+          <label>دستور</label>
           <textarea
+            className={touched && missingText ? "invalid" : undefined}
             value={instruction}
             onChange={(e) => setInstruction(e.target.value)}
-            required
-            placeholder="پنجشنبه رضا سمپاشی قطعه پایین را انجام دهد."
+            onBlur={() => setTouched(true)}
+          />
+          {touched && missingText && (
+            <p className="field-error">متن یا عنوان کار را وارد کنید</p>
+          )}
+        </div>
+        <div className="field">
+          <label>عنوان</label>
+          <input
+            className={touched && missingText ? "invalid" : undefined}
+            value={title}
+            onChange={(e) => setTitle(e.target.value)}
           />
         </div>
         <div className="field">
-          <label>عنوان کوتاه</label>
-          <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="سمپاشی قطعه پایین" />
+          <label>مکان</label>
+          <input value={placeText} onChange={(e) => setPlaceText(e.target.value)} />
         </div>
         <div className="field">
-          <label>مکان (اختیاری)</label>
-          <input value={placeText} onChange={(e) => setPlaceText(e.target.value)} placeholder="قطعه پایین" />
-        </div>
-        <div className="field">
-          <label>روز (اختیاری)</label>
+          <label>روز</label>
           <input type="date" value={dueDate} onChange={(e) => setDueDate(e.target.value)} />
         </div>
         <div className="field">
-          <label>به</label>
-          <select value={assigneeId} onChange={(e) => setAssigneeId(e.target.value)} required>
-            <option value="">انتخاب کنید</option>
+          <label>انجام‌دهنده</label>
+          <select value={assigneeId} onChange={(e) => setAssigneeId(e.target.value)}>
+            <option value="">بعداً</option>
             {people.map((p) => (
               <option key={p.id} value={p.id}>
                 {p.name}
@@ -530,15 +699,574 @@ function AssignPage({ personId, farmId }: { personId: string; farmId: string }) 
             ))}
           </select>
         </div>
+        <div className="field">
+          <label>بازدیدکننده</label>
+          <select value={reviewerId} onChange={(e) => setReviewerId(e.target.value)}>
+            <option value="">بدون بازدید</option>
+            {people.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name}
+              </option>
+            ))}
+          </select>
+        </div>
+        <div className="field">
+          <label>پیش‌نیاز (requires)</label>
+          <select value={requireWorkId} onChange={(e) => setRequireWorkId(e.target.value)}>
+            <option value="">بدون پیش‌نیاز</option>
+            {works.map((w) => (
+              <option key={w.id} value={w.id}>
+                {w.title}
+              </option>
+            ))}
+          </select>
+        </div>
+        {requireWorkId && (
+          <div className="field">
+            <label>رویداد لازم</label>
+            <select
+              value={requireEvent}
+              onChange={(e) => setRequireEvent(e.target.value)}
+            >
+              <option value="report_completed">گزارش اتمام</option>
+              <option value="arrived">رسیدن بار</option>
+              <option value="delivered">تحویل</option>
+              <option value="approved">تأیید بازدید</option>
+            </select>
+          </div>
+        )}
         {error && <p className="error">{error}</p>}
-        <button className="btn" type="submit" disabled={saving || !instruction.trim() || !assigneeId}>
-          سپردن و ساخت پیوند
-        </button>
-        <button className="btn ghost" type="button" onClick={() => navigate(`/farm/${farmId}`)}>
-          انصراف
+        <button className="btn" type="submit" disabled={saving}>
+          ثبت کار
         </button>
       </section>
     </form>
+  );
+}
+
+function RolesPage({ personId, farmId }: { personId: string; farmId: string }) {
+  const [roles, setRoles] = useState<
+    Awaited<ReturnType<typeof api.roles>>["roles"]
+  >([]);
+  const [catalog, setCatalog] = useState<{ key: string; label: string }[]>([]);
+  const [nameFa, setNameFa] = useState("");
+  const [touched, setTouched] = useState(false);
+  const [selected, setSelected] = useState<string[]>(["board.read"]);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editPerms, setEditPerms] = useState<string[]>([]);
+  const [error, setError] = useState<string | null>(null);
+  const [canManage, setCanManage] = useState(false);
+
+  async function refresh() {
+    const [roleRes, farm] = await Promise.all([
+      api.roles(personId, farmId),
+      api.farm(personId, farmId),
+    ]);
+    setRoles(roleRes.roles);
+    setCatalog(roleRes.catalog);
+    setCanManage(farm.canManageRoles);
+  }
+
+  useEffect(() => {
+    void refresh().catch((err) =>
+      setError(err instanceof Error ? err.message : "خطا"),
+    );
+  }, [personId, farmId]);
+
+  async function createRole(e: FormEvent) {
+    e.preventDefault();
+    setTouched(true);
+    if (!nameFa.trim()) {
+      setError("نام نقش لازم است");
+      return;
+    }
+    setError(null);
+    try {
+      await api.createRole(personId, farmId, {
+        name_fa: nameFa.trim(),
+        permissions: selected,
+      });
+      setNameFa("");
+      setSelected(["board.read"]);
+      setTouched(false);
+      await refresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "خطا");
+    }
+  }
+
+  return (
+    <div className="stack">
+      <section className="panel">
+        <h2>نقش‌ها و دسترسی</h2>
+        <p className="muted">
+          نقش‌های پیش‌فرض قابل ویرایش‌اند. ادمین نقش می‌سازد و دسترسی می‌دهد — لزوماً
+          مالک یا مدیر نیست.
+        </p>
+      </section>
+      {roles.map((role) => (
+        <section key={role.id} className="panel stack">
+          <strong>
+            {role.name_fa}{" "}
+            <span className="muted">
+              ({role.key}
+              {role.is_system ? " · پیش‌فرض" : ""})
+            </span>
+          </strong>
+          {editingId === role.id ? (
+            <>
+              <div className="check-grid">
+                {catalog.map((p) => (
+                  <label key={p.key}>
+                    <input
+                      type="checkbox"
+                      checked={editPerms.includes(p.key)}
+                      onChange={(e) =>
+                        setEditPerms((prev) =>
+                          e.target.checked
+                            ? [...prev, p.key]
+                            : prev.filter((x) => x !== p.key),
+                        )
+                      }
+                    />
+                    {p.label}
+                  </label>
+                ))}
+              </div>
+              <div className="row">
+                <button
+                  className="btn"
+                  type="button"
+                  onClick={() =>
+                    void api
+                      .updateRole(personId, farmId, role.id, {
+                        permissions: editPerms,
+                      })
+                      .then(async () => {
+                        setEditingId(null);
+                        await refresh();
+                      })
+                      .catch((err) =>
+                        setError(err instanceof Error ? err.message : "خطا"),
+                      )
+                  }
+                >
+                  ذخیره
+                </button>
+                <button
+                  className="btn ghost"
+                  type="button"
+                  onClick={() => setEditingId(null)}
+                >
+                  انصراف
+                </button>
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="muted">
+                {role.permissions
+                  .map((p) => catalog.find((c) => c.key === p)?.label || p)
+                  .join(" · ")}
+              </div>
+              {canManage && (
+                <button
+                  className="btn ghost"
+                  type="button"
+                  onClick={() => {
+                    setEditingId(role.id);
+                    setEditPerms([...role.permissions]);
+                  }}
+                >
+                  ویرایش دسترسی
+                </button>
+              )}
+            </>
+          )}
+        </section>
+      ))}
+      {canManage && (
+        <form className="panel stack" onSubmit={createRole} noValidate>
+          <h3>نقش جدید</h3>
+          <div className="field">
+            <label>نام نقش</label>
+            <input
+              className={touched && !nameFa.trim() ? "invalid" : undefined}
+              value={nameFa}
+              onChange={(e) => setNameFa(e.target.value)}
+              onBlur={() => setTouched(true)}
+              placeholder="مثلاً انباردار"
+            />
+            {touched && !nameFa.trim() && (
+              <p className="field-error">نام نقش را بنویسید</p>
+            )}
+          </div>
+          <div className="check-grid">
+            {catalog.map((p) => (
+              <label key={p.key}>
+                <input
+                  type="checkbox"
+                  checked={selected.includes(p.key)}
+                  onChange={(e) =>
+                    setSelected((prev) =>
+                      e.target.checked
+                        ? [...prev, p.key]
+                        : prev.filter((x) => x !== p.key),
+                    )
+                  }
+                />
+                {p.label}
+              </label>
+            ))}
+          </div>
+          {error && <p className="error">{error}</p>}
+          <button className="btn" type="submit">
+            ایجاد نقش
+          </button>
+        </form>
+      )}
+      {!canManage && (
+        <p className="muted">برای ساخت نقش به دسترسی ادمین / roles.manage نیاز است.</p>
+      )}
+    </div>
+  );
+}
+
+function PeoplePage({ personId, farmId }: { personId: string; farmId: string }) {
+  const [members, setMembers] = useState<
+    Awaited<ReturnType<typeof api.farmPeople>>["people"]
+  >([]);
+  const [roles, setRoles] = useState<
+    Awaited<ReturnType<typeof api.roles>>["roles"]
+  >([]);
+  const [allPeople, setAllPeople] = useState<Person[]>([]);
+  const [personPick, setPersonPick] = useState("");
+  const [rolePick, setRolePick] = useState("");
+  const [newName, setNewName] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [canManage, setCanManage] = useState(false);
+
+  async function refresh() {
+    const [peopleRes, roleRes, farm, everyone] = await Promise.all([
+      api.farmPeople(personId, farmId),
+      api.roles(personId, farmId),
+      api.farm(personId, farmId),
+      api.people(),
+    ]);
+    setMembers(peopleRes.people);
+    setRoles(roleRes.roles);
+    setCanManage(farm.canManagePeople);
+    setAllPeople(everyone.people);
+    if (!rolePick && roleRes.roles[0]) setRolePick(roleRes.roles[0].id);
+  }
+
+  useEffect(() => {
+    void refresh().catch((err) =>
+      setError(err instanceof Error ? err.message : "خطا"),
+    );
+  }, [personId, farmId]);
+
+  return (
+    <div className="stack">
+      <section className="panel">
+        <h2>افراد مزرعه</h2>
+        <p className="muted">هر نفر روی هر مزرعه یک نقش دارد؛ نقش‌ها بین مزرعه‌ها فرق می‌کند.</p>
+      </section>
+      {members.map((m) => (
+        <div key={m.id} className="work-card" style={{ cursor: "default" }}>
+          <div className="meta">
+            <strong>{m.name}</strong>
+            <span className="muted">{m.role_name_fa}</span>
+          </div>
+        </div>
+      ))}
+      {canManage && (
+        <section className="panel stack">
+          <h3>افزودن یا تغییر نقش</h3>
+          <div className="field">
+            <label>شخص</label>
+            <select value={personPick} onChange={(e) => setPersonPick(e.target.value)}>
+              <option value="">انتخاب</option>
+              {allPeople.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="field">
+            <label>نقش</label>
+            <select value={rolePick} onChange={(e) => setRolePick(e.target.value)}>
+              {roles.map((r) => (
+                <option key={r.id} value={r.id}>
+                  {r.name_fa}
+                </option>
+              ))}
+            </select>
+          </div>
+          <button
+            className="btn"
+            type="button"
+            onClick={() => {
+              if (!personPick || !rolePick) {
+                setError("شخص و نقش را انتخاب کنید");
+                return;
+              }
+              void api
+                .setMember(personId, farmId, {
+                  personId: personPick,
+                  roleId: rolePick,
+                })
+                .then(refresh)
+                .catch((err) => setError(err instanceof Error ? err.message : "خطا"));
+            }}
+          >
+            ذخیره عضویت
+          </button>
+          <div className="field">
+            <label>شخص جدید در سیستم</label>
+            <input
+              value={newName}
+              onChange={(e) => setNewName(e.target.value)}
+              placeholder="نام"
+            />
+          </div>
+          <button
+            className="btn secondary"
+            type="button"
+            onClick={() => {
+              if (!newName.trim()) {
+                setError("نام شخص لازم است");
+                return;
+              }
+              void api
+                .createPerson(newName.trim())
+                .then(async (res) => {
+                  setPersonPick(res.id);
+                  setNewName("");
+                  await refresh();
+                })
+                .catch((err) => setError(err instanceof Error ? err.message : "خطا"));
+            }}
+          >
+            ایجاد شخص
+          </button>
+          {error && <p className="error">{error}</p>}
+        </section>
+      )}
+    </div>
+  );
+}
+
+function MaterialsPage({ personId, farmId }: { personId: string; farmId: string }) {
+  const [lots, setLots] = useState<Awaited<ReturnType<typeof api.materials>>["lots"]>(
+    [],
+  );
+  const [people, setPeople] = useState<{ id: string; name: string }[]>([]);
+  const [name, setName] = useState("کود باغ");
+  const [qty, setQty] = useState(6);
+  const [unit, setUnit] = useState("کیسه");
+  const [place, setPlace] = useState("انبار شمالی");
+  const [error, setError] = useState<string | null>(null);
+  const [canMove, setCanMove] = useState(false);
+
+  async function refresh() {
+    const [mat, farm, peeps] = await Promise.all([
+      api.materials(personId, farmId),
+      api.farm(personId, farmId),
+      api.farmPeople(personId, farmId),
+    ]);
+    setLots(mat.lots);
+    setCanMove(farm.canMoveMaterials);
+    setPeople(peeps.people);
+  }
+
+  useEffect(() => {
+    void refresh().catch((err) =>
+      setError(err instanceof Error ? err.message : "خطا"),
+    );
+  }, [personId, farmId]);
+
+  return (
+    <div className="stack">
+      <section className="panel">
+        <h2>مواد و امانت</h2>
+        <p className="muted">خرید برنامه‌ای با رسیدن بار فرق دارد. بپرسید کیسه‌ها کجاست.</p>
+      </section>
+      {lots.map((lot) => (
+        <section key={lot.id} className="panel stack">
+          <strong>
+            {lot.name} · {toPersianDigits(lot.planned_qty)} {lot.unit} · {lot.status}
+          </strong>
+          <span className="muted">
+            در محل ({lot.place_text || "—"}): {toPersianDigits(lot.on_hand_at_place)}
+          </span>
+          {lot.custody.map((c) => (
+            <span key={c.name} className="chip">
+              نزد {c.name}: {toPersianDigits(c.qty)}
+            </span>
+          ))}
+          {canMove && (
+            <div className="row">
+              <button
+                className="btn secondary"
+                type="button"
+                onClick={() =>
+                  void api
+                    .moveMaterial(personId, farmId, lot.id, {
+                      kind: "arrive",
+                      qty: lot.planned_qty,
+                      toPlace: lot.place_text || place,
+                      clientEventId: `arrive-${lot.id}`,
+                    })
+                    .then(refresh)
+                }
+              >
+                تأیید رسیدن
+              </button>
+              <button
+                className="btn"
+                type="button"
+                onClick={() => {
+                  const custodian = people.find((p) => p.name.includes("رضا")) || people[0];
+                  if (!custodian) return;
+                  void api
+                    .moveMaterial(personId, farmId, lot.id, {
+                      kind: "collect",
+                      qty: 2,
+                      fromPlace: lot.place_text || place,
+                      custodianId: custodian.id,
+                      clientEventId: `collect-${lot.id}-2`,
+                    })
+                    .then(refresh);
+                }}
+              >
+                برداشت ۲ توسط رضا
+              </button>
+            </div>
+          )}
+        </section>
+      ))}
+      {canMove && (
+        <section className="panel stack">
+          <h3>خرید برنامه‌ای</h3>
+          <div className="field">
+            <label>نام</label>
+            <input value={name} onChange={(e) => setName(e.target.value)} />
+          </div>
+          <div className="field">
+            <label>مقدار</label>
+            <input
+              type="number"
+              value={qty}
+              onChange={(e) => setQty(Number(e.target.value))}
+            />
+          </div>
+          <div className="field">
+            <label>واحد</label>
+            <input value={unit} onChange={(e) => setUnit(e.target.value)} />
+          </div>
+          <div className="field">
+            <label>محل</label>
+            <input value={place} onChange={(e) => setPlace(e.target.value)} />
+          </div>
+          <button
+            className="btn"
+            type="button"
+            onClick={() => {
+              if (!name.trim()) {
+                setError("نام مواد لازم است");
+                return;
+              }
+              void api
+                .createMaterial(personId, farmId, {
+                  name,
+                  unit,
+                  plannedQty: qty,
+                  placeText: place,
+                })
+                .then(refresh)
+                .catch((err) => setError(err instanceof Error ? err.message : "خطا"));
+            }}
+          >
+            ثبت خرید برنامه‌ای
+          </button>
+        </section>
+      )}
+      {error && <p className="error">{error}</p>}
+    </div>
+  );
+}
+
+function AiPage({ personId, farmId }: { personId: string; farmId: string }) {
+  const navigate = useNavigate();
+  const [text, setText] = useState(
+    "شش کیسه برای باغ می‌خرم. وقتی به انبار شمالی رسید، از رضا بخواه پنجشنبه دو تا را به قطعه پایین ببرد. بعد از تمام شدن کار، سارا بازدید کند.",
+  );
+  const [question, setQuestion] = useState<string | null>(null);
+  const [options, setOptions] = useState<{ id: string; label: string }[]>([]);
+  const [result, setResult] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  async function run(clarify?: string) {
+    setError(null);
+    try {
+      const res = await api.aiInterpret(personId, farmId, { text, clarify });
+      if (res.question && res.options) {
+        setQuestion(res.question);
+        setOptions(res.options);
+        setResult(null);
+        return;
+      }
+      setQuestion(null);
+      setOptions([]);
+      setResult(
+        res.created
+          ? `ساخته شد (شبیه‌سازی‌شده). ${res.inferredDateLabel || ""}`
+          : res.suggestion?.title || "پیشنهاد ثبت شد",
+      );
+      if (res.created) navigate(`/farm/${farmId}`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "خطا");
+    }
+  }
+
+  return (
+    <div className="stack">
+      <section className="panel">
+        <h2>دستیار</h2>
+        <p className="muted">
+          پاسخ‌ها شبیه‌سازی‌شده‌اند تا بدون وابستگی به مدل خارجی کار کند. گفته اصلی
+          حفظ می‌شود.
+        </p>
+      </section>
+      <section className="panel stack">
+        <div className="field">
+          <label>دستور فارسی</label>
+          <textarea value={text} onChange={(e) => setText(e.target.value)} rows={5} />
+        </div>
+        <button className="btn" type="button" onClick={() => void run()}>
+          تفسیر کن
+        </button>
+        {question && (
+          <div className="stack">
+            <strong>{question}</strong>
+            {options.map((o) => (
+              <button
+                key={o.id}
+                className="btn secondary"
+                type="button"
+                onClick={() => void run(o.id)}
+              >
+                {o.label}
+              </button>
+            ))}
+          </div>
+        )}
+        {result && <p className="status-done">{result}</p>}
+        {error && <p className="error">{error}</p>}
+      </section>
+    </div>
   );
 }
 
@@ -547,10 +1275,12 @@ function WorkerPage() {
   const [loading, setLoading] = useState(true);
   const [confirmed, setConfirmed] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [data, setData] = useState<Awaited<ReturnType<typeof api.worker>> | null>(null);
+  const [data, setData] = useState<Awaited<ReturnType<typeof api.worker>> | null>(
+    null,
+  );
   const [note, setNote] = useState("");
   const [hours, setHours] = useState("");
-  const [done, setDone] = useState(false);
+  const [queued, setQueued] = useState(false);
 
   useEffect(() => {
     void api
@@ -558,33 +1288,56 @@ function WorkerPage() {
       .then((res) => {
         setData(res);
         applyFarmTheme(res.farm_type);
-        if (res.latest_report) {
-          setConfirmed(true);
-          setDone(true);
-        }
+        if (res.latest_report || res.latest_review) setConfirmed(true);
       })
       .catch((err) => setError(err instanceof Error ? err.message : "خطا"))
       .finally(() => setLoading(false));
   }, [token]);
 
-  async function submit(outcome: "done" | "partial" | "declined") {
+  async function submitReport(outcome: "done" | "partial" | "declined") {
     if (!data) return;
-    setError(null);
     const clientEventId =
       sessionStorage.getItem(`report:${token}`) || crypto.randomUUID();
     sessionStorage.setItem(`report:${token}`, clientEventId);
+    const body = {
+      outcome,
+      note: note.trim() || undefined,
+      hours: hours ? Number(hours) : null,
+      clientEventId,
+    };
     try {
-      await api.report(token, {
-        outcome,
-        note: note.trim() || undefined,
-        hours: hours ? Number(hours) : null,
-        clientEventId,
+      if (!navigator.onLine) throw new Error("offline");
+      await api.report(token, body);
+      setData(await api.worker(token));
+    } catch {
+      enqueueOutbox({
+        id: clientEventId,
+        kind: "report",
+        path: `/api/worker/${token}/report`,
+        body,
       });
-      const refreshed = await api.worker(token);
-      setData(refreshed);
-      setDone(true);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "خطا");
+      setQueued(true);
+    }
+  }
+
+  async function submitReview(decision: "approved" | "returned") {
+    if (!data) return;
+    const clientEventId =
+      sessionStorage.getItem(`review:${token}`) || crypto.randomUUID();
+    sessionStorage.setItem(`review:${token}`, clientEventId);
+    const body = { decision, note: note.trim() || undefined, clientEventId };
+    try {
+      if (!navigator.onLine) throw new Error("offline");
+      await api.review(token, body);
+      setData(await api.worker(token));
+    } catch {
+      enqueueOutbox({
+        id: clientEventId,
+        kind: "review",
+        path: `/api/worker/${token}/review`,
+        body,
+      });
+      setQueued(true);
     }
   }
 
@@ -595,29 +1348,41 @@ function WorkerPage() {
       </div>
     );
   }
-
   if (!data) {
     return (
       <div className="app-shell" dir="rtl">
-        <p className="error">{error || "کار پیدا نشد"}</p>
+        <p className="error">{error || "پیدا نشد"}</p>
       </div>
     );
   }
+
+  const isReview = data.role_kind === "review";
 
   return (
     <div className="app-shell" dir="rtl">
       <div className="brand" style={{ marginBottom: 16 }}>
         <FarmLogo type={data.farm_type} size={44} />
         <div>
-          <h1 style={{ margin: 0, fontSize: "1.2rem" }}>{data.assignee_name}، این کار به شما سپرده شده</h1>
-          <p className="muted" style={{ margin: 0 }}>از {data.farm_name}</p>
+          <h1 style={{ margin: 0, fontSize: "1.15rem" }}>
+            {data.assignee_name}، این کار به شما سپرده شده
+          </h1>
+          <p className="muted" style={{ margin: 0 }}>
+            از {data.farm_name}
+          </p>
         </div>
       </div>
-
       <section className="panel stack">
         <strong>{data.title}</strong>
-        {data.due_date && <span className="muted">{formatJalaliDay(data.due_date)}</span>}
-        {data.place_text && <span className="muted">مکان: {data.place_text}</span>}
+        {!data.ready &&
+          data.blockedBy.map((b, i) => (
+            <span key={i} className="status-partial">
+              هنوز آماده نیست · منتظر {eventLabel(b.requiredEvent)} ·{" "}
+              {b.requiredTitle}
+            </span>
+          ))}
+        {data.due_date && (
+          <span className="muted">{formatJalaliDay(data.due_date)}</span>
+        )}
         {data.original_instruction && (
           <span className="muted">گفته کشاورز: {data.original_instruction}</span>
         )}
@@ -627,50 +1392,117 @@ function WorkerPage() {
         <button className="btn block" type="button" onClick={() => setConfirmed(true)}>
           من {data.assignee_name} هستم
         </button>
-      ) : done && data.latest_report ? (
+      ) : queued ? (
+        <section className="panel">
+          <p>روی گوشی ماند. با برگشت خط فرستاده می‌شود.</p>
+          <p className="muted">صف: {toPersianDigits(loadOutbox().length)}</p>
+        </section>
+      ) : isReview && data.latest_review ? (
+        <section className="panel stack">
+          <h2>بازدید ثبت شد</h2>
+          <p>{outcomeLabel(data.latest_review.decision)}</p>
+          <p className="muted">تأیید نتیجه ساعت کار را تأیید نمی‌کند.</p>
+        </section>
+      ) : !isReview && data.latest_report ? (
         <section className="panel stack">
           <h2>گزارش شما ثبت شد</h2>
           <p>کشاورز آن را می‌بیند. لازم نیست زنگ بزنید.</p>
-          <p className={statusClass(data.latest_report.outcome)}>
-            {outcomeLabel(data.latest_report.outcome)}
-          </p>
+          <p>{outcomeLabel(data.latest_report.outcome)}</p>
           {data.latest_report.note && <p>{data.latest_report.note}</p>}
-          {data.latest_report.hours != null && (
-            <p className="muted">{toPersianDigits(data.latest_report.hours)} ساعت</p>
-          )}
         </section>
       ) : (
         <section className="panel stack">
-          <h2>چه شد؟</h2>
+          <h2>{isReview ? "نتیجه کار" : "چه شد؟"}</h2>
+          {!data.ready && (
+            <p className="error">دکمه‌ها تا برطرف شدن پیش‌نیاز خاموش‌اند.</p>
+          )}
           <div className="field">
-            <label>توضیح، اختیاری</label>
+            <label>توضیح</label>
             <textarea value={note} onChange={(e) => setNote(e.target.value)} />
           </div>
-          <div className="field">
-            <label>ساعت کار، اختیاری</label>
-            <input
-              inputMode="decimal"
-              value={hours}
-              onChange={(e) => setHours(e.target.value)}
-              placeholder="۳.۵"
-            />
-          </div>
+          {!isReview && (
+            <div className="field">
+              <label>ساعت</label>
+              <input value={hours} onChange={(e) => setHours(e.target.value)} />
+            </div>
+          )}
           {error && <p className="error">{error}</p>}
           <div className="outcome-grid">
-            <button className="btn" type="button" onClick={() => void submit("done")}>
-              انجام شد
-            </button>
-            <button className="btn secondary" type="button" onClick={() => void submit("partial")}>
-              بخشی انجام شد
-            </button>
-            <button className="btn ghost" type="button" onClick={() => void submit("declined")}>
-              نمی‌توانم انجام دهم
-            </button>
+            {isReview ? (
+              <>
+                <button
+                  className="btn"
+                  type="button"
+                  disabled={!data.ready}
+                  onClick={() => void submitReview("approved")}
+                >
+                  تأیید نتیجه
+                </button>
+                <button
+                  className="btn ghost"
+                  type="button"
+                  disabled={!data.ready}
+                  onClick={() => void submitReview("returned")}
+                >
+                  برگشت برای اصلاح
+                </button>
+              </>
+            ) : (
+              <>
+                <button
+                  className="btn"
+                  type="button"
+                  disabled={!data.ready}
+                  onClick={() => void submitReport("done")}
+                >
+                  انجام شد
+                </button>
+                <button
+                  className="btn secondary"
+                  type="button"
+                  disabled={!data.ready}
+                  onClick={() => void submitReport("partial")}
+                >
+                  بخشی انجام شد
+                </button>
+                <button
+                  className="btn ghost"
+                  type="button"
+                  disabled={!data.ready}
+                  onClick={() => void submitReport("declined")}
+                >
+                  نمی‌توانم انجام دهم
+                </button>
+              </>
+            )}
           </div>
         </section>
       )}
     </div>
   );
+}
+
+function FarmRoute({
+  shellProps,
+  setFarmId,
+  render,
+}: {
+  shellProps: {
+    people: Person[];
+    personId: string;
+    setPersonId: (id: string) => void;
+    farms: FarmSummary[];
+    farmId: string | null;
+    setFarmId: (id: string | null) => void;
+  };
+  setFarmId: (id: string | null) => void;
+  render: (farmId: string) => ReactNode;
+}) {
+  const { farmId = "" } = useParams();
+  useEffect(() => {
+    setFarmId(farmId);
+  }, [farmId, setFarmId]);
+  return <DemoShell {...shellProps}>{render(farmId)}</DemoShell>;
 }
 
 function AppRoutes() {
@@ -706,21 +1538,12 @@ function AppRoutes() {
     if (!ready) return;
     void api.farms(personId).then((res) => {
       setFarms(res.farms);
-      if (farmId && !res.farms.find((f) => f.id === farmId)) {
-        setFarmId(null);
-      }
+      if (farmId && !res.farms.find((f) => f.id === farmId)) setFarmId(null);
     });
   }, [personId, ready]);
 
   const shellProps = useMemo(
-    () => ({
-      people,
-      personId,
-      setPersonId,
-      farms,
-      farmId,
-      setFarmId,
-    }),
+    () => ({ people, personId, setPersonId, farms, farmId, setFarmId }),
     [people, personId, farms, farmId],
   );
 
@@ -778,33 +1601,49 @@ function AppRoutes() {
           />
         }
       />
+      <Route
+        path="/farm/:farmId/roles"
+        element={
+          <FarmRoute
+            shellProps={shellProps}
+            setFarmId={setFarmId}
+            render={(id) => <RolesPage personId={personId} farmId={id} />}
+          />
+        }
+      />
+      <Route
+        path="/farm/:farmId/people"
+        element={
+          <FarmRoute
+            shellProps={shellProps}
+            setFarmId={setFarmId}
+            render={(id) => <PeoplePage personId={personId} farmId={id} />}
+          />
+        }
+      />
+      <Route
+        path="/farm/:farmId/materials"
+        element={
+          <FarmRoute
+            shellProps={shellProps}
+            setFarmId={setFarmId}
+            render={(id) => <MaterialsPage personId={personId} farmId={id} />}
+          />
+        }
+      />
+      <Route
+        path="/farm/:farmId/ai"
+        element={
+          <FarmRoute
+            shellProps={shellProps}
+            setFarmId={setFarmId}
+            render={(id) => <AiPage personId={personId} farmId={id} />}
+          />
+        }
+      />
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>
   );
-}
-
-function FarmRoute({
-  shellProps,
-  setFarmId,
-  render,
-}: {
-  shellProps: {
-    people: Person[];
-    personId: string;
-    setPersonId: (id: string) => void;
-    farms: FarmSummary[];
-    farmId: string | null;
-    setFarmId: (id: string | null) => void;
-  };
-  setFarmId: (id: string | null) => void;
-  render: (farmId: string) => ReactNode;
-}) {
-  const { farmId = "" } = useParams();
-  useEffect(() => {
-    setFarmId(farmId);
-  }, [farmId, setFarmId]);
-
-  return <DemoShell {...shellProps}>{render(farmId)}</DemoShell>;
 }
 
 export default function App() {

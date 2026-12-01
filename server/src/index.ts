@@ -845,6 +845,199 @@ app.post("/api/farms/:farmId/works/:workId/requires", async (c) => {
   return c.json({ ok: true }, 201);
 });
 
+const WORK_STATUSES = [
+  "open",
+  "assigned",
+  "partial",
+  "completed",
+  "declined",
+  "approved",
+  "returned",
+  "cancelled",
+] as const;
+
+app.get("/api/farms/:farmId/works/:workId", (c) => {
+  const personId = requirePerson(c);
+  const farmId = c.req.param("farmId");
+  const workId = c.req.param("workId");
+  requirePerm(farmId, personId, "board.read");
+
+  const work = db
+    .prepare(`SELECT * FROM work WHERE id = ? AND farm_id = ?`)
+    .get(workId, farmId) as Record<string, unknown> | undefined;
+  if (!work) return c.json({ error: "not found" }, 404);
+
+  const assignments = db
+    .prepare(
+      `SELECT a.*, p.name as assignee_name
+       FROM assignment a JOIN person p ON p.id = a.assignee_id
+       WHERE a.work_id = ?`,
+    )
+    .all(workId);
+  const reports = db
+    .prepare(
+      `SELECT wr.*, rp.name as reporter_name
+       FROM work_report wr JOIN person rp ON rp.id = wr.reporter_id
+       WHERE wr.work_id = ?
+       ORDER BY wr.created_at DESC`,
+    )
+    .all(workId);
+  const reviews = db
+    .prepare(
+      `SELECT rd.*, p.name as reviewer_name
+       FROM review_decision rd JOIN person p ON p.id = rd.reviewer_id
+       WHERE rd.work_id = ?
+       ORDER BY rd.created_at DESC`,
+    )
+    .all(workId);
+  const requirements = db
+    .prepare(
+      `SELECT wr.*, w.title as required_title
+       FROM work_requirement wr JOIN work w ON w.id = wr.required_work_id
+       WHERE wr.dependent_work_id = ?`,
+    )
+    .all(workId);
+  const readiness = workReadiness(workId);
+
+  return c.json({
+    work,
+    assignments,
+    reports,
+    reviews,
+    requirements,
+    ready: readiness.ready,
+    blockedBy: readiness.blockedBy,
+    canEdit: personHasPermission(farmId, personId, "work.assign"),
+  });
+});
+
+app.put("/api/farms/:farmId/works/:workId", async (c) => {
+  const personId = requirePerson(c);
+  const farmId = c.req.param("farmId");
+  const workId = c.req.param("workId");
+  requirePerm(farmId, personId, "work.assign");
+
+  const existing = db
+    .prepare(`SELECT * FROM work WHERE id = ? AND farm_id = ?`)
+    .get(workId, farmId);
+  if (!existing) return c.json({ error: "not found" }, 404);
+
+  const body = await c.req.json<{
+    title?: string;
+    originalInstruction?: string;
+    placeText?: string | null;
+    dueDate?: string | null;
+    status?: string;
+    assigneeId?: string | null;
+    reviewerId?: string | null;
+  }>();
+
+  if (body.status && !WORK_STATUSES.includes(body.status as (typeof WORK_STATUSES)[number])) {
+    return c.json({ error: "invalid status" }, 400);
+  }
+  if (body.title !== undefined && !body.title.trim()) {
+    return c.json({ error: "title required", field: "title" }, 400);
+  }
+
+  const current = existing as {
+    title: string;
+    original_instruction: string | null;
+    place_text: string | null;
+    due_date: string | null;
+    status: string;
+  };
+  const nextTitle = body.title?.trim() ?? current.title;
+  const nextInstruction =
+    body.originalInstruction?.trim() ??
+    current.original_instruction ??
+    nextTitle;
+  const nextPlace =
+    body.placeText !== undefined
+      ? body.placeText?.trim() || null
+      : current.place_text;
+  const nextDue =
+    body.dueDate !== undefined ? body.dueDate || null : current.due_date;
+  const nextStatus = body.status ?? current.status;
+  const now = new Date().toISOString();
+
+  const tx = db.transaction(() => {
+    db.prepare(
+      `UPDATE work SET title = ?, original_instruction = ?, place_text = ?, due_date = ?, status = ?
+       WHERE id = ?`,
+    ).run(nextTitle, nextInstruction, nextPlace, nextDue, nextStatus, workId);
+
+    const upsertAssignment = (assigneeId: string | null | undefined, roleKind: string) => {
+      if (assigneeId === undefined) return;
+      const current = db
+        .prepare(
+          `SELECT id FROM assignment WHERE work_id = ? AND role_kind = ?`,
+        )
+        .get(workId, roleKind) as { id: string } | undefined;
+      if (!assigneeId) {
+        if (current) {
+          db.prepare(`DELETE FROM assignment WHERE id = ?`).run(current.id);
+        }
+        return;
+      }
+      if (!getMembership(farmId, assigneeId)) {
+        const err = new Error("assignee not on farm");
+        (err as { status?: number }).status = 400;
+        throw err;
+      }
+      if (current) {
+        db.prepare(
+          `UPDATE assignment SET assignee_id = ?, status = CASE WHEN status = 'open' THEN 'open' ELSE status END WHERE id = ?`,
+        ).run(assigneeId, current.id);
+      } else {
+        db.prepare(
+          `INSERT INTO assignment (
+            id, work_id, farm_id, assignee_id, role_kind, status, access_token, created_at
+          ) VALUES (?, ?, ?, ?, ?, 'open', ?, ?)`,
+        ).run(nanoid(), workId, farmId, assigneeId, roleKind, nanoid(24), now);
+        if (!body.status) {
+          db.prepare(
+            `UPDATE work SET status = 'assigned' WHERE id = ? AND status = 'open'`,
+          ).run(workId);
+        }
+      }
+    };
+
+    upsertAssignment(body.assigneeId, "perform");
+    upsertAssignment(body.reviewerId, "review");
+  });
+  tx();
+
+  return c.json({ ok: true });
+});
+
+app.delete("/api/farms/:farmId/works/:workId", (c) => {
+  const personId = requirePerson(c);
+  const farmId = c.req.param("farmId");
+  const workId = c.req.param("workId");
+  requirePerm(farmId, personId, "work.assign");
+
+  const existing = db
+    .prepare(`SELECT id FROM work WHERE id = ? AND farm_id = ?`)
+    .get(workId, farmId);
+  if (!existing) return c.json({ error: "not found" }, 404);
+
+  const tx = db.transaction(() => {
+    db.prepare(
+      `DELETE FROM hours_decision WHERE work_report_id IN (SELECT id FROM work_report WHERE work_id = ?)`,
+    ).run(workId);
+    db.prepare(`DELETE FROM review_decision WHERE work_id = ?`).run(workId);
+    db.prepare(`DELETE FROM work_report WHERE work_id = ?`).run(workId);
+    db.prepare(
+      `DELETE FROM work_requirement WHERE dependent_work_id = ? OR required_work_id = ?`,
+    ).run(workId, workId);
+    db.prepare(`DELETE FROM assignment WHERE work_id = ?`).run(workId);
+    db.prepare(`DELETE FROM work WHERE id = ?`).run(workId);
+  });
+  tx();
+
+  return c.json({ ok: true });
+});
+
 app.get("/api/worker/:token", (c) => {
   const token = c.req.param("token");
   const row = db

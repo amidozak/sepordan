@@ -31,11 +31,14 @@ import { applyFarmTheme, FARM_TYPE_LABELS } from "./farmTheme";
 import { enqueueOutbox, flushOutbox, loadOutbox } from "./outbox";
 
 function outcomeLabel(outcome: string) {
+  if (outcome === "open") return "باز";
+  if (outcome === "assigned") return "سپرده‌شده";
   if (outcome === "done" || outcome === "completed") return "انجام شد";
   if (outcome === "partial") return "بخشی انجام شد";
   if (outcome === "declined") return "انجام نشد";
   if (outcome === "approved") return "تأیید شد";
   if (outcome === "returned" || outcome === "rejected") return "برگشت";
+  if (outcome === "cancelled") return "لغو شده";
   return outcome;
 }
 
@@ -269,9 +272,17 @@ function DemoShell({
             >
               افراد
             </NavLink>
+            <NavLink
+              to={`/farm/${farmId}/admin`}
+              className={() =>
+                farmMenuActive(path, "admin") ? "active" : undefined
+              }
+            >
+              ادمین
+            </NavLink>
             <button
               type="button"
-              className={`more-trigger ${moreOpen || farmMenuActive(path, "materials") || farmMenuActive(path, "ai") || farmMenuActive(path, "admin") ? "active" : ""}`}
+              className={`more-trigger ${moreOpen || farmMenuActive(path, "materials") || farmMenuActive(path, "ai") ? "active" : ""}`}
               onClick={() => setMoreOpen((v) => !v)}
             >
               بیشتر
@@ -281,7 +292,6 @@ function DemoShell({
             <nav className="farm-menu secondary-farm-menu" aria-label="بیشتر">
               <NavLink to={`/farm/${farmId}/materials`}>مواد و امانت</NavLink>
               <NavLink to={`/farm/${farmId}/ai`}>دستیار</NavLink>
-              <NavLink to={`/farm/${farmId}/admin`}>تنظیمات</NavLink>
             </nav>
           )}
         </>
@@ -311,8 +321,10 @@ function AdminHome({ farmId }: { farmId: string }) {
   return (
     <div className="stack">
       <section className="panel">
-        <h2>ادمین مزرعه</h2>
-        <p className="muted">نقش‌ها و دسترسی‌ها فقط از اینجا مدیریت می‌شوند.</p>
+        <h2>ادمین</h2>
+        <p className="muted">
+          تنظیمات مزرعه، نقش‌ها و دسترسی‌ها. افراد و دعوت از منوی افراد است.
+        </p>
       </section>
       <Link className="farm-card" to={`/farm/${farmId}/admin/roles`}>
         <div className="meta">
@@ -387,10 +399,14 @@ function MyTasksPage({
             </div>
           </button>
           {group.tasks.map((task) => (
-            <a
+            <button
               key={task.assignment_id}
+              type="button"
               className="work-card"
-              href={`/w/${task.access_token}`}
+              onClick={() => {
+                setFarmId(group.farmId);
+                navigate(`/farm/${group.farmId}/tickets/${task.work_id}`);
+              }}
             >
               <div className="meta" style={{ width: "100%" }}>
                 <div className="row" style={{ justifyContent: "space-between" }}>
@@ -406,8 +422,9 @@ function MyTasksPage({
                 <span className="muted">
                   وضعیت: {outcomeLabel(task.assignment_status)}
                 </span>
+                <span className="muted">باز کردن کار</span>
               </div>
-            </a>
+            </button>
           ))}
         </section>
       ))}
@@ -682,14 +699,20 @@ function BoardPage({ personId, farmId }: { personId: string; farmId: string }) {
         {works.map((work) => {
           const perform = work.assignments.find((a) => a.role_kind === "perform");
           return (
-            <article key={work.id} className="work-card" style={{ cursor: "default" }}>
+            <button
+              key={work.id}
+              type="button"
+              className="work-card"
+              onClick={() => navigate(`/farm/${farmId}/tickets/${work.id}`)}
+            >
               <div className="meta" style={{ width: "100%" }}>
                 <div className="row" style={{ justifyContent: "space-between" }}>
                   <strong>{work.title}</strong>
-                  <span className={work.ready ? "status-done" : "status-partial"}>
-                    {work.ready ? "آماده" : "مسدود"}
-                  </span>
+                  <span className="chip">{outcomeLabel(work.status)}</span>
                 </div>
+                <span className={work.ready ? "status-done" : "status-partial"}>
+                  {work.ready ? "آماده اجرا" : "مسدود"}
+                </span>
                 {!work.ready &&
                   work.blockedBy.map((b) => (
                     <span key={b.requiredWorkId + b.requiredEvent} className="muted">
@@ -700,83 +723,370 @@ function BoardPage({ personId, farmId }: { personId: string; farmId: string }) {
                 {work.due_date && (
                   <span className="muted">{formatJalaliDay(work.due_date)}</span>
                 )}
-                {work.original_instruction && (
-                  <span className="muted">گفته شما: {work.original_instruction}</span>
-                )}
                 {work.latest_report && (
-                  <div style={{ marginTop: 8 }}>
-                    <strong>
-                      {work.latest_report.reporter_name} ·{" "}
-                      {outcomeLabel(work.latest_report.outcome)}
-                    </strong>
-                    <div className="muted">
-                      {formatJalali(work.latest_report.created_at)}
-                    </div>
-                    {work.latest_report.note && <div>{work.latest_report.note}</div>}
-                    {work.latest_report.hours != null && (
-                      <div className="row" style={{ marginTop: 6 }}>
-                        <span className="muted">
-                          {toPersianDigits(work.latest_report.hours)} ساعت
-                          {work.latest_hours_decision
-                            ? ` · ${outcomeLabel(work.latest_hours_decision.decision)}`
-                            : " · هنوز تأیید نشده"}
-                        </span>
-                        {detail.canApproveHours && !work.latest_hours_decision && (
-                          <>
-                            <button
-                              className="btn secondary"
-                              type="button"
-                              onClick={() =>
-                                void api
-                                  .decideHours(
-                                    personId,
-                                    farmId,
-                                    work.latest_report!.id,
-                                    "approved",
-                                  )
-                                  .then(refresh)
-                              }
-                            >
-                              تأیید ساعت
-                            </button>
-                            <button
-                              className="btn ghost"
-                              type="button"
-                              onClick={() =>
-                                void api
-                                  .decideHours(
-                                    personId,
-                                    farmId,
-                                    work.latest_report!.id,
-                                    "rejected",
-                                  )
-                                  .then(refresh)
-                              }
-                            >
-                              رد ساعت
-                            </button>
-                          </>
-                        )}
-                      </div>
-                    )}
-                  </div>
+                  <span className="muted">
+                    آخرین گزارش: {outcomeLabel(work.latest_report.outcome)}
+                  </span>
                 )}
-                {work.latest_review && (
-                  <div className="muted" style={{ marginTop: 6 }}>
-                    بازدید: {work.latest_review.reviewer_name} ·{" "}
-                    {outcomeLabel(work.latest_review.decision)}
-                  </div>
-                )}
-                {perform?.access_token && detail.canAssign && (
-                  <div className="link-box" style={{ marginTop: 8 }}>
-                    پیوند کارگر: {window.location.origin}/w/{perform.access_token}
-                  </div>
-                )}
+                <span className="muted">باز کردن برای ویرایش</span>
               </div>
-            </article>
+            </button>
           );
         })}
       </section>
+    </div>
+  );
+}
+
+function workStatusOptions() {
+  return [
+    { value: "open", label: "باز" },
+    { value: "assigned", label: "سپرده‌شده" },
+    { value: "partial", label: "بخشی انجام شد" },
+    { value: "completed", label: "انجام شد" },
+    { value: "declined", label: "انجام نشد" },
+    { value: "approved", label: "تأیید شد" },
+    { value: "returned", label: "برگشت" },
+    { value: "cancelled", label: "لغو شده" },
+  ];
+}
+
+function TaskDetailPage({
+  personId,
+  farmId,
+}: {
+  personId: string;
+  farmId: string;
+}) {
+  const { workId = "" } = useParams();
+  const navigate = useNavigate();
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [canEdit, setCanEdit] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const [title, setTitle] = useState("");
+  const [instruction, setInstruction] = useState("");
+  const [placeText, setPlaceText] = useState("");
+  const [dueDate, setDueDate] = useState("");
+  const [status, setStatus] = useState("open");
+  const [assigneeId, setAssigneeId] = useState("");
+  const [reviewerId, setReviewerId] = useState("");
+  const [people, setPeople] = useState<{ id: string; name: string }[]>([]);
+  const [detail, setDetail] = useState<Awaited<
+    ReturnType<typeof api.getWork>
+  > | null>(null);
+  const [saving, setSaving] = useState(false);
+
+  async function refresh() {
+    const [workRes, peopleRes] = await Promise.all([
+      api.getWork(personId, farmId, workId),
+      api.farmPeople(personId, farmId),
+    ]);
+    setDetail(workRes);
+    setCanEdit(workRes.canEdit);
+    setTitle(workRes.work.title);
+    setInstruction(workRes.work.original_instruction || "");
+    setPlaceText(workRes.work.place_text || "");
+    setDueDate(workRes.work.due_date || "");
+    setStatus(workRes.work.status);
+    const perform = workRes.assignments.find((a) => a.role_kind === "perform");
+    const reviewer = workRes.assignments.find((a) => a.role_kind === "review");
+    setAssigneeId(perform?.assignee_id || "");
+    setReviewerId(reviewer?.assignee_id || "");
+    setPeople(peopleRes.people);
+    setError(null);
+  }
+
+  useEffect(() => {
+    setLoading(true);
+    void refresh()
+      .catch((err) => setError(err instanceof Error ? err.message : "خطا"))
+      .finally(() => setLoading(false));
+  }, [personId, farmId, workId]);
+
+  async function save() {
+    if (!title.trim()) {
+      setError("عنوان لازم است");
+      return;
+    }
+    setSaving(true);
+    setError(null);
+    try {
+      await api.updateWork(personId, farmId, workId, {
+        title: title.trim(),
+        originalInstruction: instruction.trim() || title.trim(),
+        placeText: placeText.trim() || null,
+        dueDate: dueDate || null,
+        status,
+        assigneeId: assigneeId || null,
+        reviewerId: reviewerId || null,
+      });
+      setEditing(false);
+      await refresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "خطا");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function changeStatus(next: string) {
+    setSaving(true);
+    setError(null);
+    try {
+      await api.updateWork(personId, farmId, workId, { status: next });
+      setStatus(next);
+      await refresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "خطا");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function remove() {
+    if (!window.confirm("این کار حذف شود؟")) return;
+    setSaving(true);
+    try {
+      await api.deleteWork(personId, farmId, workId);
+      navigate(`/farm/${farmId}/tickets`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "خطا");
+      setSaving(false);
+    }
+  }
+
+  if (loading) return <p className="muted">در حال بارگذاری کار…</p>;
+  if (!detail) {
+    return (
+      <section className="panel">
+        <p className="error">{error || "کار پیدا نشد"}</p>
+        <Link className="btn" to={`/farm/${farmId}/tickets`}>
+          بازگشت
+        </Link>
+      </section>
+    );
+  }
+
+  const perform = detail.assignments.find((a) => a.role_kind === "perform");
+
+  return (
+    <div className="stack">
+      <section className="panel stack">
+        <div className="row" style={{ justifyContent: "space-between" }}>
+          <h2 style={{ margin: 0 }}>{detail.work.title}</h2>
+          <span className="chip">{outcomeLabel(detail.work.status)}</span>
+        </div>
+        <p className="muted">
+          {detail.ready ? "آماده اجرا" : "مسدود"} · ساخته‌شده{" "}
+          {formatJalali(detail.work.created_at)}
+        </p>
+        {!detail.ready &&
+          detail.blockedBy.map((b) => (
+            <span key={b.requiredWorkId + b.requiredEvent} className="muted">
+              منتظر {eventLabel(b.requiredEvent)} · {b.requiredTitle}
+            </span>
+          ))}
+
+        {!editing && (
+          <>
+            {detail.work.original_instruction && (
+              <p>گفته: {detail.work.original_instruction}</p>
+            )}
+            {detail.work.place_text && (
+              <p className="muted">مکان: {detail.work.place_text}</p>
+            )}
+            {detail.work.due_date && (
+              <p className="muted">{formatJalaliDay(detail.work.due_date)}</p>
+            )}
+            {perform && (
+              <p className="muted">
+                انجام‌دهنده: {perform.assignee_name}
+                {perform.access_token && (
+                  <>
+                    {" · "}
+                    <a href={`/w/${perform.access_token}`}>پیوند کارگر</a>
+                  </>
+                )}
+              </p>
+            )}
+          </>
+        )}
+
+        {editing && (
+          <div className="stack">
+            <div className="field">
+              <label>عنوان</label>
+              <input value={title} onChange={(e) => setTitle(e.target.value)} />
+            </div>
+            <div className="field">
+              <label>دستور</label>
+              <textarea
+                value={instruction}
+                onChange={(e) => setInstruction(e.target.value)}
+              />
+            </div>
+            <div className="field">
+              <label>مکان</label>
+              <input
+                value={placeText}
+                onChange={(e) => setPlaceText(e.target.value)}
+              />
+            </div>
+            <div className="field">
+              <label>روز</label>
+              <input
+                type="date"
+                value={dueDate}
+                onChange={(e) => setDueDate(e.target.value)}
+              />
+            </div>
+            <div className="field">
+              <label>وضعیت</label>
+              <select value={status} onChange={(e) => setStatus(e.target.value)}>
+                {workStatusOptions().map((o) => (
+                  <option key={o.value} value={o.value}>
+                    {o.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="field">
+              <label>انجام‌دهنده</label>
+              <select
+                value={assigneeId}
+                onChange={(e) => setAssigneeId(e.target.value)}
+              >
+                <option value="">بدون انجام‌دهنده</option>
+                {people.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="field">
+              <label>بازدیدکننده</label>
+              <select
+                value={reviewerId}
+                onChange={(e) => setReviewerId(e.target.value)}
+              >
+                <option value="">بدون بازدید</option>
+                {people.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+        )}
+
+        {error && <p className="error">{error}</p>}
+
+        <div className="row">
+          {canEdit && !editing && (
+            <button className="btn" type="button" onClick={() => setEditing(true)}>
+              ویرایش
+            </button>
+          )}
+          {canEdit && editing && (
+            <>
+              <button
+                className="btn"
+                type="button"
+                disabled={saving}
+                onClick={() => void save()}
+              >
+                ذخیره
+              </button>
+              <button
+                className="btn ghost"
+                type="button"
+                onClick={() => {
+                  setEditing(false);
+                  void refresh();
+                }}
+              >
+                انصراف
+              </button>
+            </>
+          )}
+          <button
+            className="btn ghost"
+            type="button"
+            onClick={() => navigate(`/farm/${farmId}/tickets`)}
+          >
+            بازگشت
+          </button>
+        </div>
+      </section>
+
+      {canEdit && !editing && (
+        <section className="panel stack">
+          <h3>تغییر وضعیت</h3>
+          <div className="sample-row">
+            {workStatusOptions().map((o) => (
+              <button
+                key={o.value}
+                type="button"
+                className={`btn ${status === o.value ? "" : "secondary"}`}
+                disabled={saving || status === o.value}
+                onClick={() => void changeStatus(o.value)}
+              >
+                {o.label}
+              </button>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {detail.reports.length > 0 && (
+        <section className="stack">
+          <h3 style={{ margin: "4px 2px" }}>گزارش‌ها</h3>
+          {detail.reports.map((r) => (
+            <article key={r.id} className="work-card" style={{ cursor: "default" }}>
+              <div className="meta">
+                <strong>
+                  {r.reporter_name} · {outcomeLabel(r.outcome)}
+                </strong>
+                <span className="muted">{formatJalali(r.created_at)}</span>
+                {r.note && <span>{r.note}</span>}
+                {r.hours != null && (
+                  <span className="muted">{toPersianDigits(r.hours)} ساعت</span>
+                )}
+              </div>
+            </article>
+          ))}
+        </section>
+      )}
+
+      {detail.reviews.length > 0 && (
+        <section className="stack">
+          <h3 style={{ margin: "4px 2px" }}>بازدیدها</h3>
+          {detail.reviews.map((r, i) => (
+            <article key={i} className="work-card" style={{ cursor: "default" }}>
+              <div className="meta">
+                <strong>
+                  {r.reviewer_name} · {outcomeLabel(r.decision)}
+                </strong>
+                <span className="muted">{formatJalali(r.created_at)}</span>
+                {r.note && <span>{r.note}</span>}
+              </div>
+            </article>
+          ))}
+        </section>
+      )}
+
+      {canEdit && (
+        <section className="panel stack">
+          <h3>حذف</h3>
+          <p className="muted">حذف کار، گزارش‌ها و وابستگی‌های آن را هم پاک می‌کند.</p>
+          <button className="btn ghost" type="button" disabled={saving} onClick={() => void remove()}>
+            حذف کار
+          </button>
+        </section>
+      )}
     </div>
   );
 }
@@ -2276,6 +2586,16 @@ function AppRoutes() {
       <Route
         path="/farm/:farmId/tickets/invite"
         element={<Navigate to="../people/invite" replace />}
+      />
+      <Route
+        path="/farm/:farmId/tickets/:workId"
+        element={
+          <FarmRoute
+            shellProps={shellProps}
+            setFarmId={setFarmId}
+            render={(id) => <TaskDetailPage personId={personId} farmId={id} />}
+          />
+        }
       />
       <Route
         path="/farm/:farmId/people/invite"

@@ -328,6 +328,78 @@ export const api = {
       farmId,
       body: JSON.stringify(body),
     }),
+  getWork: (personId: string, farmId: string, workId: string) =>
+    request<{
+      work: {
+        id: string;
+        title: string;
+        original_instruction: string | null;
+        place_text: string | null;
+        due_date: string | null;
+        status: string;
+        created_at: string;
+      };
+      assignments: Array<{
+        id: string;
+        role_kind: string;
+        status: string;
+        access_token: string;
+        assignee_id: string;
+        assignee_name: string;
+      }>;
+      reports: Array<{
+        id: string;
+        outcome: string;
+        note: string | null;
+        hours: number | null;
+        created_at: string;
+        reporter_name: string;
+      }>;
+      reviews: Array<{
+        decision: string;
+        note: string | null;
+        created_at: string;
+        reviewer_name: string;
+      }>;
+      requirements: Array<{
+        required_work_id: string;
+        required_event: string;
+        required_title: string;
+      }>;
+      ready: boolean;
+      blockedBy: Array<{
+        requiredWorkId: string;
+        requiredTitle: string;
+        requiredEvent: string;
+      }>;
+      canEdit: boolean;
+    }>(`/api/farms/${farmId}/works/${workId}`, { personId, farmId }),
+  updateWork: (
+    personId: string,
+    farmId: string,
+    workId: string,
+    body: {
+      title?: string;
+      originalInstruction?: string;
+      placeText?: string | null;
+      dueDate?: string | null;
+      status?: string;
+      assigneeId?: string | null;
+      reviewerId?: string | null;
+    },
+  ) =>
+    request<{ ok: boolean }>(`/api/farms/${farmId}/works/${workId}`, {
+      method: "PUT",
+      personId,
+      farmId,
+      body: JSON.stringify(body),
+    }),
+  deleteWork: (personId: string, farmId: string, workId: string) =>
+    request<{ ok: boolean }>(`/api/farms/${farmId}/works/${workId}`, {
+      method: "DELETE",
+      personId,
+      farmId,
+    }),
   samples: () =>
     request<{
       samples: { crop: string; title: string; instruction: string }[];

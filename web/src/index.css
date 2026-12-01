@@ -165,12 +165,15 @@ a {
   margin: 0;
 }
 
+.farm-menu,
 .subnav {
   display: flex;
+  flex-wrap: wrap;
   gap: 6px;
   margin-bottom: 12px;
 }
 
+.farm-menu a,
 .subnav a {
   text-decoration: none;
   border-radius: 999px;
@@ -181,10 +184,17 @@ a {
   font-weight: 600;
 }
 
+.farm-menu a.active,
 .subnav a.active {
   background: var(--farm-accent);
   border-color: var(--farm-accent);
   color: #fff;
+}
+
+.farm-menu {
+  padding-bottom: 2px;
+  border-bottom: 1px solid var(--line);
+  margin-bottom: 10px;
 }
 
 .demo-person {

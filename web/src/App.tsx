@@ -69,11 +69,10 @@ function DemoShell({
   const location = useLocation();
   const activeFarm = farms.find((f) => f.id === farmId) || null;
   const path = location.pathname;
-  const inTickets =
+  const inTickets = Boolean(farmId) && path.includes("/tickets");
+  const inAdmin =
     Boolean(farmId) &&
-    (path.includes("/tickets") || path.endsWith(`/farm/${farmId}`));
-  const inAdmin = Boolean(farmId) && path.includes("/admin");
-
+    (path.includes("/admin") || path.includes("/roles"));
   useEffect(() => {
     applyFarmTheme(activeFarm?.type ?? null);
   }, [activeFarm?.type]);
@@ -125,6 +124,31 @@ function DemoShell({
         </label>
       </div>
 
+      {farmId && (
+        <nav className="farm-menu" aria-label="منوی مزرعه">
+          <NavLink
+            to={`/farm/${farmId}/people`}
+            className={() => (path.includes("/people") ? "active" : undefined)}
+          >
+            افراد
+          </NavLink>
+          <NavLink
+            to={`/farm/${farmId}/materials`}
+            className={() =>
+              path.includes("/materials") ? "active" : undefined
+            }
+          >
+            مواد و امانت
+          </NavLink>
+          <NavLink
+            to={`/farm/${farmId}/ai`}
+            className={() => (path.includes("/ai") ? "active" : undefined)}
+          >
+            دستیار
+          </NavLink>
+        </nav>
+      )}
+
       {farmId && inTickets && (
         <nav className="subnav" aria-label="سپردن">
           <NavLink to={ticketsBase} end>
@@ -139,8 +163,7 @@ function DemoShell({
           <NavLink to={adminBase} end>
             خانه
           </NavLink>
-          <NavLink to={`${adminBase}/roles`}>نقش‌ها</NavLink>
-          <NavLink to={`${adminBase}/people`}>افراد</NavLink>
+          <NavLink to={`/farm/${farmId}/admin/roles`}>نقش‌ها</NavLink>
         </nav>
       )}
 
@@ -155,13 +178,17 @@ function DemoShell({
         </NavLink>
         <NavLink
           to={ticketsBase}
-          className={() => (inTickets || path === "/tickets" ? "active" : undefined)}
+          className={() =>
+            inTickets || path === "/tickets" ? "active" : undefined
+          }
         >
           <span className="nav-label">سپردن</span>
         </NavLink>
         <NavLink
           to={adminBase}
-          className={() => (inAdmin || path === "/admin" ? "active" : undefined)}
+          className={() =>
+            inAdmin || path === "/admin" ? "active" : undefined
+          }
         >
           <span className="nav-label">ادمین</span>
         </NavLink>
@@ -195,31 +222,13 @@ function AdminHome({ farmId }: { farmId: string }) {
       <section className="panel">
         <h2>تنظیمات ادمین</h2>
         <p className="muted">
-          نقش‌ها و افراد اینجا هستند. مواد و دستیار هم از همین بخش در دسترس‌اند.
+          اینجا فقط نقش‌ها و دسترسی است. افراد، مواد و دستیار از منوی مزرعه هستند.
         </p>
       </section>
       <Link className="farm-card" to={`/farm/${farmId}/admin/roles`}>
         <div className="meta">
           <strong>نقش‌ها و دسترسی</strong>
-          <span className="muted">ساخت نقش، ویرایش دسترسی‌ها</span>
-        </div>
-      </Link>
-      <Link className="farm-card" to={`/farm/${farmId}/admin/people`}>
-        <div className="meta">
-          <strong>افراد</strong>
-          <span className="muted">عضویت و نقش هر نفر در این مزرعه</span>
-        </div>
-      </Link>
-      <Link className="farm-card" to={`/farm/${farmId}/admin/materials`}>
-        <div className="meta">
-          <strong>مواد و امانت</strong>
-          <span className="muted">خرید، رسیدن، برداشت</span>
-        </div>
-      </Link>
-      <Link className="farm-card" to={`/farm/${farmId}/admin/ai`}>
-        <div className="meta">
-          <strong>دستیار</strong>
-          <span className="muted">تفسیر دستور فارسی (شبیه‌سازی‌شده)</span>
+          <span className="muted">ساخت نقش و تعیین اینکه هر نقش چه کار می‌تواند بکند</span>
         </div>
       </Link>
     </div>
@@ -1695,7 +1704,7 @@ function AppRoutes() {
         }
       />
       <Route
-        path="/farm/:farmId/admin/people"
+        path="/farm/:farmId/people"
         element={
           <FarmRoute
             shellProps={shellProps}
@@ -1705,7 +1714,7 @@ function AppRoutes() {
         }
       />
       <Route
-        path="/farm/:farmId/admin/materials"
+        path="/farm/:farmId/materials"
         element={
           <FarmRoute
             shellProps={shellProps}
@@ -1715,7 +1724,7 @@ function AppRoutes() {
         }
       />
       <Route
-        path="/farm/:farmId/admin/ai"
+        path="/farm/:farmId/ai"
         element={
           <FarmRoute
             shellProps={shellProps}
@@ -1729,16 +1738,16 @@ function AppRoutes() {
         element={<Navigate to="../admin/roles" replace />}
       />
       <Route
-        path="/farm/:farmId/people"
-        element={<Navigate to="../admin/people" replace />}
+        path="/farm/:farmId/admin/people"
+        element={<Navigate to="../people" replace />}
       />
       <Route
-        path="/farm/:farmId/materials"
-        element={<Navigate to="../admin/materials" replace />}
+        path="/farm/:farmId/admin/materials"
+        element={<Navigate to="../materials" replace />}
       />
       <Route
-        path="/farm/:farmId/ai"
-        element={<Navigate to="../admin/ai" replace />}
+        path="/farm/:farmId/admin/ai"
+        element={<Navigate to="../ai" replace />}
       />
       <Route
         path="/tickets"

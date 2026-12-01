@@ -40,7 +40,9 @@ migrate();
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const webDist = path.resolve(__dirname, "../../web/dist");
-const serveWeb = fs.existsSync(path.join(webDist, "index.html"));
+const serveWeb =
+  (config.isProd || process.env.SERVE_WEB === "true") &&
+  fs.existsSync(path.join(webDist, "index.html"));
 
 const app = new Hono();
 app.use("*", secureHeaders());

@@ -216,6 +216,24 @@ export const api = {
       farmId,
       body: JSON.stringify(body),
     }),
+  invite: (
+    personId: string,
+    farmId: string,
+    body: { name: string; phone?: string; roleKey?: string },
+  ) =>
+    request<{
+      personId: string;
+      membershipId: string;
+      name: string;
+      roleKey: string;
+      roleNameFa: string;
+      inviteHint: string;
+    }>(`/api/farms/${farmId}/invite`, {
+      method: "POST",
+      personId,
+      farmId,
+      body: JSON.stringify(body),
+    }),
   createWork: (
     personId: string,
     farmId: string,

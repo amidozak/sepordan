@@ -303,6 +303,63 @@ app.post("/api/farms/:farmId/members", async (c) => {
   return c.json({ id, updated: false }, 201);
 });
 
+/** Quick invite from Sepordan: create person + farm membership in one step. */
+app.post("/api/farms/:farmId/invite", async (c) => {
+  const actorId = requirePerson(c);
+  const farmId = c.req.param("farmId");
+  const canInvite =
+    personHasPermission(farmId, actorId, "people.manage") ||
+    personHasPermission(farmId, actorId, "work.assign");
+  if (!canInvite) return c.json({ error: "forbidden" }, 403);
+
+  const body = await c.req.json<{
+    name?: string;
+    phone?: string;
+    roleKey?: string;
+  }>();
+  if (!body.name?.trim()) {
+    return c.json({ error: "name required", field: "name" }, 400);
+  }
+
+  const roleKey = body.roleKey || "worker";
+  const role = db
+    .prepare(`SELECT id, name_fa FROM role WHERE farm_id = ? AND key = ?`)
+    .get(farmId, roleKey) as { id: string; name_fa: string } | undefined;
+  if (!role) return c.json({ error: "role not found" }, 400);
+
+  const personId = nanoid();
+  const membershipId = nanoid();
+  const name = body.name.trim();
+  const phone = body.phone?.trim() || null;
+  const token = nanoid(20);
+
+  const tx = db.transaction(() => {
+    db.prepare(`INSERT INTO person (id, name, phone) VALUES (?, ?, ?)`).run(
+      personId,
+      name,
+      phone,
+    );
+    db.prepare(
+      `INSERT INTO membership (id, farm_id, person_id, role_id) VALUES (?, ?, ?, ?)`,
+    ).run(membershipId, farmId, personId, role.id);
+  });
+  tx();
+
+  return c.json(
+    {
+      personId,
+      membershipId,
+      name,
+      roleKey,
+      roleNameFa: role.name_fa,
+      // Demo invite link — auth comes later; for now open as this person via switcher note
+      inviteHint: `دعوت شد: ${name} · نقش ${role.name_fa}`,
+      demoToken: token,
+    },
+    201,
+  );
+});
+
 app.get("/api/farms/:farmId/board", (c) => {
   const personId = requirePerson(c);
   const farmId = c.req.param("farmId");

@@ -15,6 +15,7 @@ import {
   useLocation,
   useNavigate,
   useParams,
+  type Location,
 } from "react-router-dom";
 import {
   api,
@@ -155,6 +156,7 @@ function DemoShell({
             فهرست
           </NavLink>
           <NavLink to={`${ticketsBase}/new`}>جدید</NavLink>
+          <NavLink to={`${ticketsBase}/invite`}>دعوت سریع</NavLink>
         </nav>
       )}
 
@@ -601,14 +603,151 @@ function BoardPage({ personId, farmId }: { personId: string; farmId: string }) {
   );
 }
 
+function InvitePage({ personId, farmId }: { personId: string; farmId: string }) {
+  const navigate = useNavigate();
+  const [name, setName] = useState("");
+  const [phone, setPhone] = useState("");
+  const [roleKey, setRoleKey] = useState("worker");
+  const [touched, setTouched] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [done, setDone] = useState<{
+    name: string;
+    roleNameFa: string;
+    personId: string;
+  } | null>(null);
+  const [saving, setSaving] = useState(false);
+  const nameMissing = !name.trim();
+
+  async function submit(e: FormEvent) {
+    e.preventDefault();
+    setTouched(true);
+    if (nameMissing) {
+      setError("نام لازم است");
+      return;
+    }
+    setSaving(true);
+    setError(null);
+    try {
+      const res = await api.invite(personId, farmId, {
+        name: name.trim(),
+        phone: phone.trim() || undefined,
+        roleKey,
+      });
+      setDone({
+        name: res.name,
+        roleNameFa: res.roleNameFa,
+        personId: res.personId,
+      });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "خطا");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  if (done) {
+    return (
+      <section className="panel stack">
+        <h2>دعوت ثبت شد</h2>
+        <p>
+          <strong>{done.name}</strong> با نقش {done.roleNameFa} به مزرعه اضافه شد.
+        </p>
+        <p className="muted">
+          در حالت نمایشی ورود با رمز نیست؛ می‌توانید همین حالا کاری به او بسپارید.
+        </p>
+        <button
+          className="btn"
+          type="button"
+          onClick={() =>
+            navigate(`/farm/${farmId}/tickets/new`, {
+              state: { assigneeId: done.personId },
+            })
+          }
+        >
+          سپردن کار به او
+        </button>
+        <button
+          className="btn secondary"
+          type="button"
+          onClick={() => {
+            setDone(null);
+            setName("");
+            setPhone("");
+            setTouched(false);
+          }}
+        >
+          دعوت نفر بعد
+        </button>
+        <button
+          className="btn ghost"
+          type="button"
+          onClick={() => navigate(`/farm/${farmId}/tickets`)}
+        >
+          بازگشت به فهرست
+        </button>
+      </section>
+    );
+  }
+
+  return (
+    <form className="stack" onSubmit={submit} noValidate>
+      <section className="panel">
+        <h2>دعوت سریع</h2>
+        <p className="muted">
+          اسم کافی است. طرف به مزرعه اضافه می‌شود تا بتوانید بلافاصله کار بسپارید.
+        </p>
+      </section>
+      <section className="panel stack">
+        <div className="field">
+          <label>نام</label>
+          <input
+            className={touched && nameMissing ? "invalid" : undefined}
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            onBlur={() => setTouched(true)}
+            placeholder="مثلاً رضا"
+            autoFocus
+          />
+          {touched && nameMissing && (
+            <p className="field-error">نام را بنویسید</p>
+          )}
+        </div>
+        <div className="field">
+          <label>موبایل (اختیاری)</label>
+          <input
+            value={phone}
+            onChange={(e) => setPhone(e.target.value)}
+            inputMode="tel"
+            placeholder="۰۹۱۲…"
+          />
+        </div>
+        <div className="field">
+          <label>نقش اولیه</label>
+          <select value={roleKey} onChange={(e) => setRoleKey(e.target.value)}>
+            <option value="worker">کارگر</option>
+            <option value="reviewer">بازدیدکننده</option>
+            <option value="viewer">ناظر</option>
+            <option value="manager">مدیر</option>
+          </select>
+        </div>
+        {error && <p className="error">{error}</p>}
+        <button className="btn" type="submit" disabled={saving}>
+          دعوت و افزودن به مزرعه
+        </button>
+      </section>
+    </form>
+  );
+}
+
 function AssignPage({ personId, farmId }: { personId: string; farmId: string }) {
   const navigate = useNavigate();
+  const location = useLocation() as Location<{ assigneeId?: string }>;
   const [instruction, setInstruction] = useState("");
   const [title, setTitle] = useState("");
   const [touched, setTouched] = useState(false);
   const [placeText, setPlaceText] = useState("");
   const [dueDate, setDueDate] = useState("");
-  const [assigneeId, setAssigneeId] = useState("");
+  const [assigneeId, setAssigneeId] = useState(location.state?.assigneeId || "");
   const [reviewerId, setReviewerId] = useState("");
   const [requireWorkId, setRequireWorkId] = useState("");
   const [requireEvent, setRequireEvent] = useState("report_completed");
@@ -634,8 +773,13 @@ function AssignPage({ personId, farmId }: { personId: string; farmId: string }) 
       setPeople(peopleRes.people);
       setSamples(sampleRes.samples);
       setWorks(board.works);
+      const preferred = location.state?.assigneeId;
+      if (preferred && peopleRes.people.some((p) => p.id === preferred)) {
+        setAssigneeId(preferred);
+        return;
+      }
       const worker = peopleRes.people.find((p) => p.role_key === "worker");
-      if (worker) setAssigneeId(worker.id);
+      if (worker && !assigneeId) setAssigneeId(worker.id);
     });
   }, [personId, farmId]);
 
@@ -771,6 +915,13 @@ function AssignPage({ personId, farmId }: { personId: string; farmId: string }) 
               </option>
             ))}
           </select>
+          <Link
+            className="muted"
+            to={`/farm/${farmId}/tickets/invite`}
+            style={{ fontSize: "0.85rem" }}
+          >
+            نفر در فهرست نیست؟ دعوت سریع
+          </Link>
         </div>
         <div className="field">
           <label>بازدیدکننده</label>
@@ -1676,6 +1827,16 @@ function AppRoutes() {
             shellProps={shellProps}
             setFarmId={setFarmId}
             render={(id) => <AssignPage personId={personId} farmId={id} />}
+          />
+        }
+      />
+      <Route
+        path="/farm/:farmId/tickets/invite"
+        element={
+          <FarmRoute
+            shellProps={shellProps}
+            setFarmId={setFarmId}
+            render={(id) => <InvitePage personId={personId} farmId={id} />}
           />
         }
       />

@@ -12,6 +12,7 @@ import {
   NavLink,
   Route,
   Routes,
+  useLocation,
   useNavigate,
   useParams,
 } from "react-router-dom";
@@ -55,9 +56,7 @@ function DemoShell({
   setPersonId,
   farms,
   farmId,
-  setFarmId,
   children,
-  hideFarmSwitch,
 }: {
   people: Person[];
   personId: string;
@@ -66,9 +65,15 @@ function DemoShell({
   farmId: string | null;
   setFarmId: (id: string | null) => void;
   children: ReactNode;
-  hideFarmSwitch?: boolean;
 }) {
+  const location = useLocation();
   const activeFarm = farms.find((f) => f.id === farmId) || null;
+  const path = location.pathname;
+  const inTickets =
+    Boolean(farmId) &&
+    (path.includes("/tickets") || path.endsWith(`/farm/${farmId}`));
+  const inAdmin = Boolean(farmId) && path.includes("/admin");
+
   useEffect(() => {
     applyFarmTheme(activeFarm?.type ?? null);
   }, [activeFarm?.type]);
@@ -82,8 +87,12 @@ function DemoShell({
     return () => window.removeEventListener("online", onOnline);
   }, []);
 
+  const ticketsBase = farmId ? `/farm/${farmId}/tickets` : "/tickets";
+  const adminBase = farmId ? `/farm/${farmId}/admin` : "/admin";
+  const onFarms = path === "/" || path.startsWith("/farms");
+
   return (
-    <div className="app-shell" dir="rtl">
+    <div className="app-shell has-bottom-nav" dir="rtl">
       <div className="topbar">
         <div className="brand">
           {activeFarm ? (
@@ -93,18 +102,19 @@ function DemoShell({
           )}
           <div>
             <h1>سپردن</h1>
-            <p>{activeFarm ? activeFarm.name : "مدیریت کار مزرعه"}</p>
+            <p>
+              {activeFarm
+                ? `${activeFarm.name} · ${activeFarm.role_name_fa}`
+                : "مزرعه‌های شما"}
+            </p>
           </div>
         </div>
-      </div>
-
-      <div className="demo-bar">
-        <label className="field">
-          <span>شخص نمایشی</span>
+        <label className="demo-person">
+          <span className="muted">نمایش</span>
           <select
-            className="demo-select"
             value={personId}
             onChange={(e) => setPersonId(e.target.value)}
+            aria-label="شخص نمایشی"
           >
             {people.map((p) => (
               <option key={p.id} value={p.id}>
@@ -113,49 +123,113 @@ function DemoShell({
             ))}
           </select>
         </label>
-        {!hideFarmSwitch && (
-          <label className="field">
-            <span>مزرعه فعال</span>
-            <select
-              className="demo-select"
-              value={farmId || ""}
-              onChange={(e) => setFarmId(e.target.value || null)}
-            >
-              <option value="">انتخاب مزرعه…</option>
-              {farms.map((f) => (
-                <option key={f.id} value={f.id}>
-                  {f.name} · {FARM_TYPE_LABELS[f.type]} · {f.role_name_fa}
-                </option>
-              ))}
-            </select>
-          </label>
-        )}
       </div>
 
-      {farmId && !hideFarmSwitch && (
-        <nav className="nav-tabs">
-          <NavLink to={`/farm/${farmId}`} end>
-            تابلو
+      {farmId && inTickets && (
+        <nav className="subnav" aria-label="سپردن">
+          <NavLink to={ticketsBase} end>
+            فهرست
           </NavLink>
-          <NavLink to={`/farm/${farmId}/assign`}>سپردن</NavLink>
-          <NavLink to={`/farm/${farmId}/roles`}>نقش‌ها</NavLink>
-          <NavLink to={`/farm/${farmId}/people`}>افراد</NavLink>
-          <NavLink to={`/farm/${farmId}/materials`}>مواد</NavLink>
-          <NavLink to={`/farm/${farmId}/ai`}>دستیار</NavLink>
+          <NavLink to={`${ticketsBase}/new`}>جدید</NavLink>
         </nav>
       )}
 
-      {children}
+      {farmId && inAdmin && (
+        <nav className="subnav" aria-label="ادمین">
+          <NavLink to={adminBase} end>
+            خانه
+          </NavLink>
+          <NavLink to={`${adminBase}/roles`}>نقش‌ها</NavLink>
+          <NavLink to={`${adminBase}/people`}>افراد</NavLink>
+        </nav>
+      )}
+
+      <div className="page-body">{children}</div>
+
+      <nav className="bottom-nav" aria-label="منوی اصلی">
+        <NavLink
+          to="/farms"
+          className={() => (onFarms ? "active" : undefined)}
+        >
+          <span className="nav-label">مزرعه‌ها</span>
+        </NavLink>
+        <NavLink
+          to={ticketsBase}
+          className={() => (inTickets || path === "/tickets" ? "active" : undefined)}
+        >
+          <span className="nav-label">سپردن</span>
+        </NavLink>
+        <NavLink
+          to={adminBase}
+          className={() => (inAdmin || path === "/admin" ? "active" : undefined)}
+        >
+          <span className="nav-label">ادمین</span>
+        </NavLink>
+      </nav>
+    </div>
+  );
+}
+
+function NeedFarm({ farms }: { farms: FarmSummary[] }) {
+  return (
+    <section className="panel stack">
+      <h2>اول مزرعه را انتخاب کنید</h2>
+      <p className="muted">
+        سپردن و تنظیمات ادمین برای مزرعه‌ای است که در آن عضو هستید.
+      </p>
+      <Link className="btn block" to="/farms" style={{ textAlign: "center" }}>
+        رفتن به مزرعه‌ها
+      </Link>
+      {farms.length === 0 && (
+        <Link className="btn secondary" to="/farms/new" style={{ textAlign: "center" }}>
+          مزرعه جدید
+        </Link>
+      )}
+    </section>
+  );
+}
+
+function AdminHome({ farmId }: { farmId: string }) {
+  return (
+    <div className="stack">
+      <section className="panel">
+        <h2>تنظیمات ادمین</h2>
+        <p className="muted">
+          نقش‌ها و افراد اینجا هستند. مواد و دستیار هم از همین بخش در دسترس‌اند.
+        </p>
+      </section>
+      <Link className="farm-card" to={`/farm/${farmId}/admin/roles`}>
+        <div className="meta">
+          <strong>نقش‌ها و دسترسی</strong>
+          <span className="muted">ساخت نقش، ویرایش دسترسی‌ها</span>
+        </div>
+      </Link>
+      <Link className="farm-card" to={`/farm/${farmId}/admin/people`}>
+        <div className="meta">
+          <strong>افراد</strong>
+          <span className="muted">عضویت و نقش هر نفر در این مزرعه</span>
+        </div>
+      </Link>
+      <Link className="farm-card" to={`/farm/${farmId}/admin/materials`}>
+        <div className="meta">
+          <strong>مواد و امانت</strong>
+          <span className="muted">خرید، رسیدن، برداشت</span>
+        </div>
+      </Link>
+      <Link className="farm-card" to={`/farm/${farmId}/admin/ai`}>
+        <div className="meta">
+          <strong>دستیار</strong>
+          <span className="muted">تفسیر دستور فارسی (شبیه‌سازی‌شده)</span>
+        </div>
+      </Link>
     </div>
   );
 }
 
 function FarmsHome({
-  personId,
   farms,
   setFarmId,
 }: {
-  personId: string;
   farms: FarmSummary[];
   setFarmId: (id: string) => void;
 }) {
@@ -163,10 +237,10 @@ function FarmsHome({
   return (
     <div className="stack">
       <section className="panel">
-        <h2>مزرعه‌های من</h2>
+        <h2>مزرعه‌ها</h2>
         <p className="muted">
-          هر مزرعه نقش جدا دارد. ادمین لزوماً مالک یا مدیر نیست — دسترسی را او
-          تنظیم می‌کند.
+          مزرعه‌ای که در آن عضو هستید را انتخاب کنید. بعد از آن سپردن و ادمین برای
+          همان مزرعه باز می‌شود.
         </p>
       </section>
       <div className="stack">
@@ -177,7 +251,7 @@ function FarmsHome({
             type="button"
             onClick={() => {
               setFarmId(farm.id);
-              navigate(`/farm/${farm.id}`);
+              navigate(`/farm/${farm.id}/tickets`);
             }}
           >
             <FarmLogo type={farm.type} size={44} title={farm.name} />
@@ -199,7 +273,6 @@ function FarmsHome({
       <Link className="btn block" to="/farms/new" style={{ textAlign: "center" }}>
         مزرعه جدید
       </Link>
-      <p className="muted">نمایش به‌عنوان: {personId}</p>
     </div>
   );
 }
@@ -247,7 +320,7 @@ function CreateFarmPage({
         shareNote: managerId ? note : undefined,
       });
       onCreated(id);
-      navigate(`/farm/${id}`);
+      navigate(`/farm/${id}/tickets`);
     } catch (err) {
       setError(err instanceof Error ? err.message : "خطا");
     } finally {
@@ -344,7 +417,7 @@ function CreateFarmPage({
         <button className="btn" disabled={saving} type="submit">
           ایجاد مزرعه
         </button>
-        <Link className="btn ghost" to="/" style={{ textAlign: "center" }}>
+        <Link className="btn ghost" to="/farms" style={{ textAlign: "center" }}>
           بازگشت
         </Link>
       </section>
@@ -386,21 +459,10 @@ function BoardPage({ personId, farmId }: { personId: string; farmId: string }) {
   return (
     <div className="stack">
       <section className="panel">
-        <div className="row" style={{ justifyContent: "space-between" }}>
-          <div className="row">
-            <FarmLogo type={detail.farm.type} size={48} />
-            <div>
-              <h2 style={{ margin: 0 }}>{detail.farm.name}</h2>
-              <p className="muted" style={{ margin: 0 }}>
-                {FARM_TYPE_LABELS[detail.farm.type]} · نقش شما:{" "}
-                {detail.membership.role_name_fa}
-              </p>
-            </div>
-          </div>
-          <Link className="btn ghost" to="/">
-            مزرعه‌ها
-          </Link>
-        </div>
+        <h2 style={{ margin: 0 }}>سپردن‌ها</h2>
+        <p className="muted" style={{ marginTop: 6 }}>
+          فهرست کارهایی که سپرده شده‌اند. برای کار تازه از «جدید» استفاده کنید.
+        </p>
         {detail.share?.party_b_name && (
           <p className="chip" style={{ marginTop: 10 }}>
             {detail.share.party_a_name} و {detail.share.party_b_name} · سهم{" "}
@@ -408,28 +470,26 @@ function BoardPage({ personId, farmId }: { personId: string; farmId: string }) {
             {toPersianDigits(detail.share.revenue_b)}
           </p>
         )}
-      </section>
-
-      <section className="panel">
-        <h3>امروز چه کار را می‌سپارید؟</h3>
-        <p className="muted">اسم شخص و خود کار کافی است.</p>
-        {detail.canAssign ? (
+        {detail.canAssign && (
           <button
             className="btn block"
             type="button"
-            onClick={() => navigate(`/farm/${farmId}/assign`)}
+            style={{ marginTop: 12 }}
+            onClick={() => navigate(`/farm/${farmId}/tickets/new`)}
           >
-            سپردن کار
+            سپردن جدید
           </button>
-        ) : (
-          <p className="muted">نقش فعلی اجازه سپردن کار ندارد.</p>
+        )}
+        {!detail.canAssign && (
+          <p className="muted" style={{ marginTop: 8 }}>
+            نقش فعلی اجازه سپردن کار ندارد.
+          </p>
         )}
       </section>
 
       <section className="stack">
-        <h3 style={{ margin: "4px 2px" }}>تابلو کارها</h3>
         {error && <p className="error">{error}</p>}
-        {works.length === 0 && <p className="muted">هنوز کاری نیست.</p>}
+        {works.length === 0 && <p className="muted">هنوز سپردنی نیست.</p>}
         {works.map((work) => {
           const perform = work.assignments.find((a) => a.role_kind === "perform");
           return (
@@ -601,7 +661,7 @@ function AssignPage({ personId, farmId }: { personId: string; farmId: string }) 
         setReviewLink(`${window.location.origin}${result.reviewPath}`);
       }
       if (!result.workerPath && !result.reviewPath) {
-        navigate(`/farm/${farmId}`);
+        navigate(`/farm/${farmId}/tickets`);
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : "خطا");
@@ -630,8 +690,12 @@ function AssignPage({ personId, farmId }: { personId: string; farmId: string }) 
             </a>
           </>
         )}
-        <button className="btn" type="button" onClick={() => navigate(`/farm/${farmId}`)}>
-          تابلو
+        <button
+          className="btn"
+          type="button"
+          onClick={() => navigate(`/farm/${farmId}/tickets`)}
+        >
+          فهرست سپردن‌ها
         </button>
       </section>
     );
@@ -640,7 +704,7 @@ function AssignPage({ personId, farmId }: { personId: string; farmId: string }) 
   return (
     <form className="stack" onSubmit={submit} noValidate>
       <section className="panel">
-        <h2>سپردن کار</h2>
+        <h2>سپردن جدید</h2>
         <p className="muted">می‌توانید بازدیدکننده و پیش‌نیاز هم بگذارید.</p>
       </section>
       <section className="panel stack">
@@ -1225,7 +1289,7 @@ function AiPage({ personId, farmId }: { personId: string; farmId: string }) {
           ? `ساخته شد (شبیه‌سازی‌شده). ${res.inferredDateLabel || ""}`
           : res.suggestion?.title || "پیشنهاد ثبت شد",
       );
-      if (res.created) navigate(`/farm/${farmId}`);
+      if (res.created) navigate(`/farm/${farmId}/tickets`);
     } catch (err) {
       setError(err instanceof Error ? err.message : "خطا");
     }
@@ -1558,18 +1622,19 @@ function AppRoutes() {
   return (
     <Routes>
       <Route path="/w/:token" element={<WorkerPage />} />
+      <Route path="/" element={<Navigate to="/farms" replace />} />
       <Route
-        path="/"
+        path="/farms"
         element={
-          <DemoShell {...shellProps} hideFarmSwitch>
-            <FarmsHome personId={personId} farms={farms} setFarmId={setFarmId} />
+          <DemoShell {...shellProps}>
+            <FarmsHome farms={farms} setFarmId={setFarmId} />
           </DemoShell>
         }
       />
       <Route
         path="/farms/new"
         element={
-          <DemoShell {...shellProps} hideFarmSwitch>
+          <DemoShell {...shellProps}>
             <CreateFarmPage
               personId={personId}
               people={people}
@@ -1583,6 +1648,10 @@ function AppRoutes() {
       />
       <Route
         path="/farm/:farmId"
+        element={<Navigate to="tickets" replace />}
+      />
+      <Route
+        path="/farm/:farmId/tickets"
         element={
           <FarmRoute
             shellProps={shellProps}
@@ -1592,7 +1661,7 @@ function AppRoutes() {
         }
       />
       <Route
-        path="/farm/:farmId/assign"
+        path="/farm/:farmId/tickets/new"
         element={
           <FarmRoute
             shellProps={shellProps}
@@ -1602,7 +1671,21 @@ function AppRoutes() {
         }
       />
       <Route
-        path="/farm/:farmId/roles"
+        path="/farm/:farmId/assign"
+        element={<Navigate to="../tickets/new" replace />}
+      />
+      <Route
+        path="/farm/:farmId/admin"
+        element={
+          <FarmRoute
+            shellProps={shellProps}
+            setFarmId={setFarmId}
+            render={(id) => <AdminHome farmId={id} />}
+          />
+        }
+      />
+      <Route
+        path="/farm/:farmId/admin/roles"
         element={
           <FarmRoute
             shellProps={shellProps}
@@ -1612,7 +1695,7 @@ function AppRoutes() {
         }
       />
       <Route
-        path="/farm/:farmId/people"
+        path="/farm/:farmId/admin/people"
         element={
           <FarmRoute
             shellProps={shellProps}
@@ -1622,7 +1705,7 @@ function AppRoutes() {
         }
       />
       <Route
-        path="/farm/:farmId/materials"
+        path="/farm/:farmId/admin/materials"
         element={
           <FarmRoute
             shellProps={shellProps}
@@ -1632,7 +1715,7 @@ function AppRoutes() {
         }
       />
       <Route
-        path="/farm/:farmId/ai"
+        path="/farm/:farmId/admin/ai"
         element={
           <FarmRoute
             shellProps={shellProps}
@@ -1641,7 +1724,47 @@ function AppRoutes() {
           />
         }
       />
-      <Route path="*" element={<Navigate to="/" replace />} />
+      <Route
+        path="/farm/:farmId/roles"
+        element={<Navigate to="../admin/roles" replace />}
+      />
+      <Route
+        path="/farm/:farmId/people"
+        element={<Navigate to="../admin/people" replace />}
+      />
+      <Route
+        path="/farm/:farmId/materials"
+        element={<Navigate to="../admin/materials" replace />}
+      />
+      <Route
+        path="/farm/:farmId/ai"
+        element={<Navigate to="../admin/ai" replace />}
+      />
+      <Route
+        path="/tickets"
+        element={
+          <DemoShell {...shellProps}>
+            {farmId ? (
+              <Navigate to={`/farm/${farmId}/tickets`} replace />
+            ) : (
+              <NeedFarm farms={farms} />
+            )}
+          </DemoShell>
+        }
+      />
+      <Route
+        path="/admin"
+        element={
+          <DemoShell {...shellProps}>
+            {farmId ? (
+              <Navigate to={`/farm/${farmId}/admin`} replace />
+            ) : (
+              <NeedFarm farms={farms} />
+            )}
+          </DemoShell>
+        }
+      />
+      <Route path="*" element={<Navigate to="/farms" replace />} />
     </Routes>
   );
 }

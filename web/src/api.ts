@@ -96,8 +96,28 @@ async function request<T>(
   return body as T;
 }
 
+export type MyTaskGroup = {
+  farmId: string;
+  farmName: string;
+  farmType: FarmType;
+  tasks: Array<{
+    assignment_id: string;
+    assignment_status: string;
+    role_kind: string;
+    access_token: string;
+    assigned_at: string;
+    work_id: string;
+    title: string;
+    place_text: string | null;
+    due_date: string | null;
+    work_status: string;
+  }>;
+};
+
 export const api = {
   people: () => request<{ people: Person[] }>("/api/people"),
+  myTasks: (personId: string) =>
+    request<{ groups: MyTaskGroup[] }>("/api/my-tasks", { personId }),
   createPerson: (name: string, phone?: string) =>
     request<{ id: string }>("/api/people", {
       method: "POST",

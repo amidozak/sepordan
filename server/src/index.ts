@@ -71,6 +71,64 @@ app.get("/api/people", (c) => {
   return c.json({ people });
 });
 
+/** Assignments for the current person, grouped by farm. */
+app.get("/api/my-tasks", (c) => {
+  const personId = requirePerson(c);
+  const rows = db
+    .prepare(
+      `SELECT a.id as assignment_id, a.status as assignment_status, a.role_kind,
+              a.access_token, a.created_at as assigned_at,
+              w.id as work_id, w.title, w.place_text, w.due_date, w.status as work_status,
+              f.id as farm_id, f.name as farm_name, f.type as farm_type
+       FROM assignment a
+       JOIN work w ON w.id = a.work_id
+       JOIN farm f ON f.id = a.farm_id
+       WHERE a.assignee_id = ?
+       ORDER BY f.name, a.created_at DESC`,
+    )
+    .all(personId) as Array<{
+    assignment_id: string;
+    assignment_status: string;
+    role_kind: string;
+    access_token: string;
+    assigned_at: string;
+    work_id: string;
+    title: string;
+    place_text: string | null;
+    due_date: string | null;
+    work_status: string;
+    farm_id: string;
+    farm_name: string;
+    farm_type: string;
+  }>;
+
+  const byFarm = new Map<
+    string,
+    {
+      farmId: string;
+      farmName: string;
+      farmType: string;
+      tasks: typeof rows;
+    }
+  >();
+
+  for (const row of rows) {
+    let group = byFarm.get(row.farm_id);
+    if (!group) {
+      group = {
+        farmId: row.farm_id,
+        farmName: row.farm_name,
+        farmType: row.farm_type,
+        tasks: [],
+      };
+      byFarm.set(row.farm_id, group);
+    }
+    group.tasks.push(row);
+  }
+
+  return c.json({ groups: [...byFarm.values()] });
+});
+
 app.post("/api/people", async (c) => {
   const body = await c.req.json<{ name: string; phone?: string }>();
   if (!body.name?.trim()) return c.json({ error: "name required" }, 400);

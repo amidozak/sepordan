@@ -177,6 +177,21 @@ export function migrate() {
       level TEXT NOT NULL,
       external_requires_approval INTEGER NOT NULL DEFAULT 1
     );
+
+    CREATE TABLE IF NOT EXISTS invitation (
+      id TEXT PRIMARY KEY,
+      farm_id TEXT NOT NULL REFERENCES farm(id) ON DELETE CASCADE,
+      token TEXT NOT NULL UNIQUE,
+      name TEXT NOT NULL,
+      phone TEXT,
+      role_id TEXT NOT NULL REFERENCES role(id),
+      status TEXT NOT NULL,
+      invited_by TEXT NOT NULL REFERENCES person(id),
+      created_at TEXT NOT NULL,
+      expires_at TEXT NOT NULL,
+      accepted_at TEXT,
+      accepted_person_id TEXT REFERENCES person(id)
+    );
   `);
 }
 

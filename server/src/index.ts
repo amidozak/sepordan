@@ -361,8 +361,44 @@ app.post("/api/farms/:farmId/members", async (c) => {
   return c.json({ id, updated: false }, 201);
 });
 
-/** Quick invite from Sepordan: create person + farm membership in one step. */
-app.post("/api/farms/:farmId/invite", async (c) => {
+function expireInvites(farmId?: string) {
+  const now = new Date().toISOString();
+  if (farmId) {
+    db.prepare(
+      `UPDATE invitation SET status = 'expired'
+       WHERE farm_id = ? AND status = 'pending' AND expires_at < ?`,
+    ).run(farmId, now);
+  } else {
+    db.prepare(
+      `UPDATE invitation SET status = 'expired'
+       WHERE status = 'pending' AND expires_at < ?`,
+    ).run(now);
+  }
+}
+
+app.get("/api/farms/:farmId/invites", (c) => {
+  const personId = requirePerson(c);
+  const farmId = c.req.param("farmId");
+  const canSee =
+    personHasPermission(farmId, personId, "people.manage") ||
+    personHasPermission(farmId, personId, "work.assign");
+  if (!canSee) return c.json({ error: "forbidden" }, 403);
+  expireInvites(farmId);
+  const invites = db
+    .prepare(
+      `SELECT i.*, r.name_fa as role_name_fa, r.key as role_key, p.name as invited_by_name
+       FROM invitation i
+       JOIN role r ON r.id = i.role_id
+       JOIN person p ON p.id = i.invited_by
+       WHERE i.farm_id = ?
+       ORDER BY i.created_at DESC`,
+    )
+    .all(farmId);
+  return c.json({ invites });
+});
+
+/** SaaS-style invite: pending until the person accepts the link. */
+app.post("/api/farms/:farmId/invites", async (c) => {
   const actorId = requirePerson(c);
   const farmId = c.req.param("farmId");
   const canInvite =
@@ -374,6 +410,7 @@ app.post("/api/farms/:farmId/invite", async (c) => {
     name?: string;
     phone?: string;
     roleKey?: string;
+    daysValid?: number;
   }>();
   if (!body.name?.trim()) {
     return c.json({ error: "name required", field: "name" }, 400);
@@ -381,41 +418,251 @@ app.post("/api/farms/:farmId/invite", async (c) => {
 
   const roleKey = body.roleKey || "worker";
   const role = db
-    .prepare(`SELECT id, name_fa FROM role WHERE farm_id = ? AND key = ?`)
-    .get(farmId, roleKey) as { id: string; name_fa: string } | undefined;
+    .prepare(`SELECT id, name_fa, key FROM role WHERE farm_id = ? AND key = ?`)
+    .get(farmId, roleKey) as { id: string; name_fa: string; key: string } | undefined;
   if (!role) return c.json({ error: "role not found" }, 400);
 
-  const personId = nanoid();
-  const membershipId = nanoid();
-  const name = body.name.trim();
-  const phone = body.phone?.trim() || null;
-  const token = nanoid(20);
+  const farm = db
+    .prepare(`SELECT name FROM farm WHERE id = ?`)
+    .get(farmId) as { name: string };
+  const id = nanoid();
+  const token = nanoid(24);
+  const now = new Date();
+  const expires = new Date(now);
+  expires.setDate(expires.getDate() + (body.daysValid || 7));
 
-  const tx = db.transaction(() => {
-    db.prepare(`INSERT INTO person (id, name, phone) VALUES (?, ?, ?)`).run(
-      personId,
-      name,
-      phone,
-    );
-    db.prepare(
-      `INSERT INTO membership (id, farm_id, person_id, role_id) VALUES (?, ?, ?, ?)`,
-    ).run(membershipId, farmId, personId, role.id);
-  });
-  tx();
+  db.prepare(
+    `INSERT INTO invitation (
+      id, farm_id, token, name, phone, role_id, status, invited_by, created_at, expires_at
+    ) VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)`,
+  ).run(
+    id,
+    farmId,
+    token,
+    body.name.trim(),
+    body.phone?.trim() || null,
+    role.id,
+    actorId,
+    now.toISOString(),
+    expires.toISOString(),
+  );
 
   return c.json(
     {
-      personId,
-      membershipId,
-      name,
-      roleKey,
+      id,
+      token,
+      name: body.name.trim(),
+      roleKey: role.key,
       roleNameFa: role.name_fa,
-      // Demo invite link — auth comes later; for now open as this person via switcher note
-      inviteHint: `دعوت شد: ${name} · نقش ${role.name_fa}`,
-      demoToken: token,
+      farmName: farm.name,
+      status: "pending",
+      expiresAt: expires.toISOString(),
+      joinPath: `/join/${token}`,
     },
     201,
   );
+});
+
+/** Backward-compatible alias used by older clients. */
+app.post("/api/farms/:farmId/invite", async (c) => {
+  // Reuse invites handler by forwarding — call logic inline via fetch to self is awkward;
+  // duplicate thin wrapper by invoking same path logic through shared code path.
+  const actorId = requirePerson(c);
+  const farmId = c.req.param("farmId");
+  const canInvite =
+    personHasPermission(farmId, actorId, "people.manage") ||
+    personHasPermission(farmId, actorId, "work.assign");
+  if (!canInvite) return c.json({ error: "forbidden" }, 403);
+  const body = await c.req.json<{ name?: string; phone?: string; roleKey?: string }>();
+  if (!body.name?.trim()) return c.json({ error: "name required", field: "name" }, 400);
+  const roleKey = body.roleKey || "worker";
+  const role = db
+    .prepare(`SELECT id, name_fa, key FROM role WHERE farm_id = ? AND key = ?`)
+    .get(farmId, roleKey) as { id: string; name_fa: string; key: string } | undefined;
+  if (!role) return c.json({ error: "role not found" }, 400);
+  const farm = db.prepare(`SELECT name FROM farm WHERE id = ?`).get(farmId) as {
+    name: string;
+  };
+  const id = nanoid();
+  const token = nanoid(24);
+  const now = new Date();
+  const expires = new Date(now);
+  expires.setDate(expires.getDate() + 7);
+  db.prepare(
+    `INSERT INTO invitation (
+      id, farm_id, token, name, phone, role_id, status, invited_by, created_at, expires_at
+    ) VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)`,
+  ).run(
+    id,
+    farmId,
+    token,
+    body.name.trim(),
+    body.phone?.trim() || null,
+    role.id,
+    actorId,
+    now.toISOString(),
+    expires.toISOString(),
+  );
+  return c.json(
+    {
+      id,
+      token,
+      name: body.name.trim(),
+      roleKey: role.key,
+      roleNameFa: role.name_fa,
+      farmName: farm.name,
+      status: "pending",
+      joinPath: `/join/${token}`,
+      inviteHint: `دعوت در انتظار پذیرش · ${body.name.trim()}`,
+    },
+    201,
+  );
+});
+
+app.post("/api/farms/:farmId/invites/:inviteId/revoke", (c) => {
+  const personId = requirePerson(c);
+  const farmId = c.req.param("farmId");
+  const inviteId = c.req.param("inviteId");
+  requirePerm(farmId, personId, "people.manage");
+  const invite = db
+    .prepare(`SELECT * FROM invitation WHERE id = ? AND farm_id = ?`)
+    .get(inviteId, farmId) as { status: string } | undefined;
+  if (!invite) return c.json({ error: "not found" }, 404);
+  if (invite.status !== "pending") {
+    return c.json({ error: "فقط دعوت در انتظار لغو می‌شود" }, 400);
+  }
+  db.prepare(`UPDATE invitation SET status = 'revoked' WHERE id = ?`).run(inviteId);
+  return c.json({ ok: true });
+});
+
+app.get("/api/invites/:token", (c) => {
+  expireInvites();
+  const token = c.req.param("token");
+  const row = db
+    .prepare(
+      `SELECT i.*, f.name as farm_name, f.type as farm_type,
+              r.name_fa as role_name_fa, r.key as role_key
+       FROM invitation i
+       JOIN farm f ON f.id = i.farm_id
+       JOIN role r ON r.id = i.role_id
+       WHERE i.token = ?`,
+    )
+    .get(token) as Record<string, unknown> | undefined;
+  if (!row) return c.json({ error: "not found" }, 404);
+  return c.json({
+    name: row.name,
+    phone: row.phone,
+    status: row.status,
+    farmName: row.farm_name,
+    farmType: row.farm_type,
+    roleNameFa: row.role_name_fa,
+    roleKey: row.role_key,
+    expiresAt: row.expires_at,
+  });
+});
+
+app.post("/api/invites/:token/accept", async (c) => {
+  expireInvites();
+  const token = c.req.param("token");
+  const body = await c.req.json<{ name?: string; phone?: string }>().catch(() => ({}));
+  const invite = db
+    .prepare(`SELECT * FROM invitation WHERE token = ?`)
+    .get(token) as
+    | {
+        id: string;
+        farm_id: string;
+        name: string;
+        phone: string | null;
+        role_id: string;
+        status: string;
+      }
+    | undefined;
+  if (!invite) return c.json({ error: "not found" }, 404);
+  if (invite.status === "revoked") return c.json({ error: "این دعوت لغو شده" }, 410);
+  if (invite.status === "expired") return c.json({ error: "این دعوت منقضی شده" }, 410);
+  if (invite.status === "accepted") {
+    return c.json({ error: "قبلاً پذیرفته شده" }, 409);
+  }
+
+  const name = (body as { name?: string }).name?.trim() || invite.name;
+  const phone =
+    (body as { phone?: string }).phone?.trim() || invite.phone || null;
+
+  let personId: string | null = null;
+  if (phone) {
+    const existing = db
+      .prepare(`SELECT id FROM person WHERE phone = ?`)
+      .get(phone) as { id: string } | undefined;
+    if (existing) personId = existing.id;
+  }
+
+  const now = new Date().toISOString();
+  const tx = db.transaction(() => {
+    if (!personId) {
+      personId = nanoid();
+      db.prepare(`INSERT INTO person (id, name, phone) VALUES (?, ?, ?)`).run(
+        personId,
+        name,
+        phone,
+      );
+    } else {
+      db.prepare(`UPDATE person SET name = ? WHERE id = ?`).run(name, personId);
+    }
+
+    const existingMember = db
+      .prepare(`SELECT id FROM membership WHERE farm_id = ? AND person_id = ?`)
+      .get(invite.farm_id, personId) as { id: string } | undefined;
+    if (existingMember) {
+      db.prepare(`UPDATE membership SET role_id = ? WHERE id = ?`).run(
+        invite.role_id,
+        existingMember.id,
+      );
+    } else {
+      db.prepare(
+        `INSERT INTO membership (id, farm_id, person_id, role_id) VALUES (?, ?, ?, ?)`,
+      ).run(nanoid(), invite.farm_id, personId, invite.role_id);
+    }
+
+    db.prepare(
+      `UPDATE invitation SET status = 'accepted', accepted_at = ?, accepted_person_id = ?
+       WHERE id = ?`,
+    ).run(now, personId, invite.id);
+  });
+  tx();
+
+  const farm = db
+    .prepare(`SELECT id, name, type FROM farm WHERE id = ?`)
+    .get(invite.farm_id);
+
+  return c.json({
+    personId,
+    farm,
+    joinPath: `/farm/${invite.farm_id}/tickets`,
+  });
+});
+
+app.post("/api/signup", async (c) => {
+  const body = await c.req.json<{ name?: string; phone?: string }>();
+  if (!body.name?.trim()) return c.json({ error: "name required", field: "name" }, 400);
+  if (body.phone?.trim()) {
+    const existing = db
+      .prepare(`SELECT id, name FROM person WHERE phone = ?`)
+      .get(body.phone.trim()) as { id: string; name: string } | undefined;
+    if (existing) {
+      return c.json({
+        personId: existing.id,
+        name: existing.name,
+        existing: true,
+      });
+    }
+  }
+  const id = nanoid();
+  db.prepare(`INSERT INTO person (id, name, phone) VALUES (?, ?, ?)`).run(
+    id,
+    body.name.trim(),
+    body.phone?.trim() || null,
+  );
+  return c.json({ personId: id, name: body.name.trim(), existing: false }, 201);
 });
 
 app.get("/api/farms/:farmId/board", (c) => {

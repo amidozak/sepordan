@@ -60,7 +60,9 @@ function farmMenuActive(path: string, segment: string) {
     );
   }
   if (segment === "tickets/new") return path.includes("/tickets/new");
-  if (segment === "tickets/invite") return path.includes("/tickets/invite");
+  if (segment === "tickets/invite") {
+    return path.includes("/tickets/invite") || path.includes("/people/invite");
+  }
   if (segment === "admin") {
     return path.includes("/admin") || path.includes("/roles");
   }
@@ -73,6 +75,7 @@ function DemoShell({
   setPersonId,
   farms,
   farmId,
+  setFarmId,
   children,
 }: {
   people: Person[];
@@ -84,11 +87,16 @@ function DemoShell({
   children: ReactNode;
 }) {
   const location = useLocation();
+  const navigate = useNavigate();
   const activeFarm = farms.find((f) => f.id === farmId) || null;
   const path = location.pathname;
   const onFarms = path === "/" || path.startsWith("/farms");
   const onMyTasks = path.startsWith("/my-tasks");
   const inFarmContext = Boolean(farmId) && path.startsWith(`/farm/${farmId}`);
+  const [workspaceOpen, setWorkspaceOpen] = useState(false);
+  const [accountOpen, setAccountOpen] = useState(false);
+  const [moreOpen, setMoreOpen] = useState(false);
+  const me = people.find((p) => p.id === personId);
 
   useEffect(() => {
     applyFarmTheme(activeFarm?.type ?? null);
@@ -103,105 +111,180 @@ function DemoShell({
     return () => window.removeEventListener("online", onOnline);
   }, []);
 
-  const title = onMyTasks
+  useEffect(() => {
+    setWorkspaceOpen(false);
+    setAccountOpen(false);
+    setMoreOpen(false);
+  }, [path]);
+
+  function switchFarm(id: string) {
+    setFarmId(id);
+    setWorkspaceOpen(false);
+    // Stay in equivalent area when possible (SaaS workspace switcher pattern)
+    if (path.includes("/tickets/new")) navigate(`/farm/${id}/tickets/new`);
+    else if (path.includes("/tickets/invite")) navigate(`/farm/${id}/people/invite`);
+    else if (path.includes("/people")) navigate(`/farm/${id}/people`);
+    else if (path.includes("/materials")) navigate(`/farm/${id}/materials`);
+    else if (path.includes("/ai")) navigate(`/farm/${id}/ai`);
+    else if (path.includes("/admin")) navigate(`/farm/${id}/admin`);
+    else navigate(`/farm/${id}/tickets`);
+  }
+
+  const pageTitle = onMyTasks
     ? "کارهای من"
     : inFarmContext && activeFarm
       ? activeFarm.name
       : "مزرعه‌ها";
-  const subtitle = onMyTasks
-    ? "سپرده‌شده به شما، به تفکیک مزرعه"
+  const pageSubtitle = onMyTasks
+    ? "کارهای سپرده‌شده به شما"
     : inFarmContext && activeFarm
       ? `${FARM_TYPE_LABELS[activeFarm.type]} · ${activeFarm.role_name_fa}`
-      : "مزرعه‌هایی که در آن‌ها عضو هستید";
+      : "فضاهای کاری شما";
 
   return (
     <div className="app-shell has-bottom-nav" dir="rtl">
-      <div className="topbar">
-        <div className="brand">
+      <header className="topbar saas-topbar">
+        <div className="brand-block">
           {inFarmContext && activeFarm ? (
-            <FarmLogo type={activeFarm.type} size={40} />
+            <div className="workspace-switcher">
+              <button
+                type="button"
+                className="workspace-trigger"
+                onClick={() => {
+                  setWorkspaceOpen((v) => !v);
+                  setAccountOpen(false);
+                }}
+                aria-expanded={workspaceOpen}
+              >
+                <FarmLogo type={activeFarm.type} size={36} />
+                <span className="workspace-copy">
+                  <strong>{activeFarm.name}</strong>
+                  <span className="muted">
+                    {activeFarm.role_name_fa} · تغییر مزرعه
+                  </span>
+                </span>
+              </button>
+              {workspaceOpen && (
+                <div className="menu-popover" role="menu">
+                  <p className="menu-label">مزرعه‌های من</p>
+                  {farms.map((f) => (
+                    <button
+                      key={f.id}
+                      type="button"
+                      className={`menu-item ${f.id === farmId ? "active" : ""}`}
+                      onClick={() => switchFarm(f.id)}
+                    >
+                      <FarmLogo type={f.type} size={28} />
+                      <span>
+                        <strong>{f.name}</strong>
+                        <span className="muted">{f.role_name_fa}</span>
+                      </span>
+                    </button>
+                  ))}
+                  <Link className="menu-item" to="/farms/new" onClick={() => setWorkspaceOpen(false)}>
+                    <span>مزرعه جدید</span>
+                  </Link>
+                  <Link className="menu-item" to="/farms" onClick={() => setWorkspaceOpen(false)}>
+                    <span>همه مزرعه‌ها</span>
+                  </Link>
+                </div>
+              )}
+            </div>
           ) : (
-            <FarmLogo type="mixed" size={40} />
+            <div className="brand">
+              <FarmLogo type="mixed" size={36} />
+              <div>
+                <h1>{pageTitle}</h1>
+                <p>{pageSubtitle}</p>
+              </div>
+            </div>
           )}
-          <div>
-            <h1>{title}</h1>
-            <p>{subtitle}</p>
-          </div>
         </div>
-        <label className="demo-person">
-          <span className="muted">نمایش</span>
-          <select
-            value={personId}
-            onChange={(e) => setPersonId(e.target.value)}
-            aria-label="شخص نمایشی"
+
+        <div className="account-switcher">
+          <button
+            type="button"
+            className="account-trigger"
+            onClick={() => {
+              setAccountOpen((v) => !v);
+              setWorkspaceOpen(false);
+            }}
+            aria-expanded={accountOpen}
           >
-            {people.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.name}
-              </option>
-            ))}
-          </select>
-        </label>
-      </div>
+            <span className="avatar">{(me?.name || "?").slice(0, 1)}</span>
+            <span className="account-name">{me?.name || "حساب"}</span>
+          </button>
+          {accountOpen && (
+            <div className="menu-popover account-popover" role="menu">
+              <p className="menu-label">حساب (نمایشی)</p>
+              {people.map((p) => (
+                <button
+                  key={p.id}
+                  type="button"
+                  className={`menu-item ${p.id === personId ? "active" : ""}`}
+                  onClick={() => {
+                    setPersonId(p.id);
+                    setAccountOpen(false);
+                  }}
+                >
+                  {p.name}
+                </button>
+              ))}
+              <Link className="menu-item" to="/signup" onClick={() => setAccountOpen(false)}>
+                ساخت حساب جدید
+              </Link>
+            </div>
+          )}
+        </div>
+      </header>
 
       {inFarmContext && farmId && (
-        <nav className="farm-menu" aria-label="منوی مزرعه">
-          <NavLink
-            to={`/farm/${farmId}/tickets`}
-            end
-            className={() =>
-              farmMenuActive(path, "tickets") ? "active" : undefined
-            }
-          >
-            کارها
-          </NavLink>
-          <NavLink
-            to={`/farm/${farmId}/tickets/new`}
-            className={() =>
-              farmMenuActive(path, "tickets/new") ? "active" : undefined
-            }
-          >
-            سپردن
-          </NavLink>
-          <NavLink
-            to={`/farm/${farmId}/tickets/invite`}
-            className={() =>
-              farmMenuActive(path, "tickets/invite") ? "active" : undefined
-            }
-          >
-            دعوت
-          </NavLink>
-          <NavLink
-            to={`/farm/${farmId}/people`}
-            className={() =>
-              farmMenuActive(path, "people") ? "active" : undefined
-            }
-          >
-            افراد
-          </NavLink>
-          <NavLink
-            to={`/farm/${farmId}/materials`}
-            className={() =>
-              farmMenuActive(path, "materials") ? "active" : undefined
-            }
-          >
-            مواد و امانت
-          </NavLink>
-          <NavLink
-            to={`/farm/${farmId}/ai`}
-            className={() => (farmMenuActive(path, "ai") ? "active" : undefined)}
-          >
-            دستیار
-          </NavLink>
-          <NavLink
-            to={`/farm/${farmId}/admin`}
-            className={() =>
-              farmMenuActive(path, "admin") ? "active" : undefined
-            }
-          >
-            ادمین
-          </NavLink>
-        </nav>
+        <>
+          <nav className="farm-menu primary-farm-menu" aria-label="کار مزرعه">
+            <NavLink
+              to={`/farm/${farmId}/tickets`}
+              end
+              className={() =>
+                farmMenuActive(path, "tickets") ? "active" : undefined
+              }
+            >
+              کارها
+            </NavLink>
+            <NavLink
+              to={`/farm/${farmId}/tickets/new`}
+              className={() =>
+                farmMenuActive(path, "tickets/new") ? "active" : undefined
+              }
+            >
+              سپردن
+            </NavLink>
+            <NavLink
+              to={`/farm/${farmId}/people`}
+              className={() =>
+                farmMenuActive(path, "people") ||
+                farmMenuActive(path, "tickets/invite")
+                  ? "active"
+                  : undefined
+              }
+            >
+              افراد
+            </NavLink>
+            <button
+              type="button"
+              className={`more-trigger ${moreOpen || farmMenuActive(path, "materials") || farmMenuActive(path, "ai") || farmMenuActive(path, "admin") ? "active" : ""}`}
+              onClick={() => setMoreOpen((v) => !v)}
+            >
+              بیشتر
+            </button>
+          </nav>
+          {moreOpen && (
+            <nav className="farm-menu secondary-farm-menu" aria-label="بیشتر">
+              <NavLink to={`/farm/${farmId}/materials`}>مواد و امانت</NavLink>
+              <NavLink to={`/farm/${farmId}/ai`}>دستیار</NavLink>
+              <NavLink to={`/farm/${farmId}/admin`}>تنظیمات</NavLink>
+            </nav>
+          )}
+        </>
       )}
 
       <div className="page-body">{children}</div>
@@ -698,6 +781,14 @@ function BoardPage({ personId, farmId }: { personId: string; farmId: string }) {
   );
 }
 
+function inviteStatusLabel(status: string) {
+  if (status === "pending") return "در انتظار";
+  if (status === "accepted") return "پذیرفته";
+  if (status === "revoked") return "لغو شده";
+  if (status === "expired") return "منقضی";
+  return status;
+}
+
 function InvitePage({ personId, farmId }: { personId: string; farmId: string }) {
   const navigate = useNavigate();
   const [name, setName] = useState("");
@@ -705,13 +796,27 @@ function InvitePage({ personId, farmId }: { personId: string; farmId: string }) 
   const [roleKey, setRoleKey] = useState("worker");
   const [touched, setTouched] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [done, setDone] = useState<{
-    name: string;
-    roleNameFa: string;
-    personId: string;
-  } | null>(null);
+  const [createdLink, setCreatedLink] = useState<string | null>(null);
+  const [createdName, setCreatedName] = useState("");
+  const [invites, setInvites] = useState<
+    Awaited<ReturnType<typeof api.invites>>["invites"]
+  >([]);
   const [saving, setSaving] = useState(false);
   const nameMissing = !name.trim();
+
+  async function refresh() {
+    try {
+      const res = await api.invites(personId, farmId);
+      setInvites(res.invites);
+    } catch {
+      // people.manage may be required for list; invite create can still work for assigners
+      setInvites([]);
+    }
+  }
+
+  useEffect(() => {
+    void refresh();
+  }, [personId, farmId]);
 
   async function submit(e: FormEvent) {
     e.preventDefault();
@@ -728,11 +833,14 @@ function InvitePage({ personId, farmId }: { personId: string; farmId: string }) 
         phone: phone.trim() || undefined,
         roleKey,
       });
-      setDone({
-        name: res.name,
-        roleNameFa: res.roleNameFa,
-        personId: res.personId,
-      });
+      const link = `${window.location.origin}${res.joinPath}`;
+      setCreatedLink(link);
+      setCreatedName(res.name);
+      await navigator.clipboard?.writeText(link).catch(() => undefined);
+      setName("");
+      setPhone("");
+      setTouched(false);
+      await refresh();
     } catch (err) {
       setError(err instanceof Error ? err.message : "خطا");
     } finally {
@@ -740,59 +848,29 @@ function InvitePage({ personId, farmId }: { personId: string; farmId: string }) 
     }
   }
 
-  if (done) {
-    return (
-      <section className="panel stack">
-        <h2>دعوت ثبت شد</h2>
-        <p>
-          <strong>{done.name}</strong> با نقش {done.roleNameFa} به مزرعه اضافه شد.
-        </p>
-        <p className="muted">
-          در حالت نمایشی ورود با رمز نیست؛ می‌توانید همین حالا کاری به او بسپارید.
-        </p>
-        <button
-          className="btn"
-          type="button"
-          onClick={() =>
-            navigate(`/farm/${farmId}/tickets/new`, {
-              state: { assigneeId: done.personId },
-            })
-          }
-        >
-          سپردن کار به او
-        </button>
-        <button
-          className="btn secondary"
-          type="button"
-          onClick={() => {
-            setDone(null);
-            setName("");
-            setPhone("");
-            setTouched(false);
-          }}
-        >
-          دعوت نفر بعد
-        </button>
-        <button
-          className="btn ghost"
-          type="button"
-          onClick={() => navigate(`/farm/${farmId}/tickets`)}
-        >
-          بازگشت به فهرست
-        </button>
-      </section>
-    );
-  }
-
   return (
-    <form className="stack" onSubmit={submit} noValidate>
+    <div className="stack">
       <section className="panel">
-        <h2>دعوت سریع</h2>
+        <h2>دعوت به مزرعه</h2>
         <p className="muted">
-          اسم کافی است. طرف به مزرعه اضافه می‌شود تا بتوانید بلافاصله کار بسپارید.
+          دعوت در وضعیت «در انتظار» می‌ماند تا طرف پیوند را بپذیرد و وارد مزرعه شود —
+          مثل دعوت تیم در محصول‌های SaaS.
         </p>
       </section>
-      <section className="panel stack">
+
+      {createdLink && (
+        <section className="panel stack">
+          <strong>دعوت برای {createdName} آماده است</strong>
+          <div className="link-box">{createdLink}</div>
+          <p className="muted">پیوند کپی شد. تا پذیرش، عضویت فعال نیست.</p>
+          <button className="btn secondary" type="button" onClick={() => setCreatedLink(null)}>
+            دعوت بعدی
+          </button>
+        </section>
+      )}
+
+      <form className="panel stack" onSubmit={submit} noValidate>
+        <h3>دعوت جدید</h3>
         <div className="field">
           <label>نام</label>
           <input
@@ -801,11 +879,8 @@ function InvitePage({ personId, farmId }: { personId: string; farmId: string }) 
             onChange={(e) => setName(e.target.value)}
             onBlur={() => setTouched(true)}
             placeholder="مثلاً رضا"
-            autoFocus
           />
-          {touched && nameMissing && (
-            <p className="field-error">نام را بنویسید</p>
-          )}
+          {touched && nameMissing && <p className="field-error">نام را بنویسید</p>}
         </div>
         <div className="field">
           <label>موبایل (اختیاری)</label>
@@ -817,7 +892,7 @@ function InvitePage({ personId, farmId }: { personId: string; farmId: string }) 
           />
         </div>
         <div className="field">
-          <label>نقش اولیه</label>
+          <label>نقش پس از پذیرش</label>
           <select value={roleKey} onChange={(e) => setRoleKey(e.target.value)}>
             <option value="worker">کارگر</option>
             <option value="reviewer">بازدیدکننده</option>
@@ -827,10 +902,268 @@ function InvitePage({ personId, farmId }: { personId: string; farmId: string }) 
         </div>
         {error && <p className="error">{error}</p>}
         <button className="btn" type="submit" disabled={saving}>
-          دعوت و افزودن به مزرعه
+          ارسال دعوت
         </button>
+      </form>
+
+      <section className="stack">
+        <h3 style={{ margin: "4px 2px" }}>دعوت‌های این مزرعه</h3>
+        {invites.length === 0 && (
+          <p className="muted">دعوتی نیست یا برای دیدن فهرست به دسترسی افراد نیاز است.</p>
+        )}
+        {invites.map((inv) => (
+          <article key={inv.id} className="work-card" style={{ cursor: "default" }}>
+            <div className="meta" style={{ width: "100%" }}>
+              <div className="row" style={{ justifyContent: "space-between" }}>
+                <strong>{inv.name}</strong>
+                <span className="chip">{inviteStatusLabel(inv.status)}</span>
+              </div>
+              <span className="muted">
+                {inv.role_name_fa}
+                {inv.phone ? ` · ${inv.phone}` : ""}
+              </span>
+              <span className="muted">
+                تا {formatJalali(inv.expires_at)} · از {inv.invited_by_name}
+              </span>
+              {inv.status === "pending" && (
+                <div className="row" style={{ marginTop: 8 }}>
+                  <button
+                    className="btn secondary"
+                    type="button"
+                    onClick={() => {
+                      const link = `${window.location.origin}/join/${inv.token}`;
+                      void navigator.clipboard?.writeText(link);
+                    }}
+                  >
+                    کپی پیوند
+                  </button>
+                  <button
+                    className="btn ghost"
+                    type="button"
+                    onClick={() =>
+                      void api
+                        .revokeInvite(personId, farmId, inv.id)
+                        .then(refresh)
+                        .catch((err) =>
+                          setError(err instanceof Error ? err.message : "خطا"),
+                        )
+                    }
+                  >
+                    لغو
+                  </button>
+                </div>
+              )}
+            </div>
+          </article>
+        ))}
       </section>
-    </form>
+
+      <button
+        className="btn ghost"
+        type="button"
+        onClick={() => navigate(`/farm/${farmId}/people`)}
+      >
+        بازگشت به افراد
+      </button>
+    </div>
+  );
+}
+
+function JoinPage({
+  setPersonId,
+  setFarmId,
+}: {
+  setPersonId: (id: string) => void;
+  setFarmId: (id: string) => void;
+}) {
+  const { token = "" } = useParams();
+  const navigate = useNavigate();
+  const [loading, setLoading] = useState(true);
+  const [invite, setInvite] = useState<Awaited<ReturnType<typeof api.getInvite>> | null>(
+    null,
+  );
+  const [name, setName] = useState("");
+  const [phone, setPhone] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    void api
+      .getInvite(token)
+      .then((res) => {
+        setInvite(res);
+        setName(res.name);
+        setPhone(res.phone || "");
+        applyFarmTheme(res.farmType);
+      })
+      .catch((err) => setError(err instanceof Error ? err.message : "خطا"))
+      .finally(() => setLoading(false));
+  }, [token]);
+
+  async function accept(e: FormEvent) {
+    e.preventDefault();
+    if (!name.trim()) {
+      setError("نام لازم است");
+      return;
+    }
+    setSaving(true);
+    setError(null);
+    try {
+      const res = await api.acceptInvite(token, {
+        name: name.trim(),
+        phone: phone.trim() || undefined,
+      });
+      setPersonId(res.personId);
+      setFarmId(res.farm.id);
+      navigate(res.joinPath);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "خطا");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  if (loading) {
+    return (
+      <div className="app-shell" dir="rtl">
+        <p>در حال بارگذاری دعوت…</p>
+      </div>
+    );
+  }
+
+  if (!invite) {
+    return (
+      <div className="app-shell" dir="rtl">
+        <section className="panel">
+          <h2>دعوت پیدا نشد</h2>
+          <p className="error">{error || "پیوند نامعتبر است"}</p>
+          <Link className="btn" to="/signup">
+            ساخت حساب
+          </Link>
+        </section>
+      </div>
+    );
+  }
+
+  const blocked = invite.status !== "pending";
+
+  return (
+    <div className="app-shell" dir="rtl">
+      <section className="panel stack">
+        <div className="row">
+          <FarmLogo type={invite.farmType} size={48} />
+          <div>
+            <h2 style={{ margin: 0 }}>پیوستن به {invite.farmName}</h2>
+            <p className="muted" style={{ margin: 0 }}>
+              نقش پیشنهادی: {invite.roleNameFa}
+            </p>
+          </div>
+        </div>
+        {blocked ? (
+          <p className="error">
+            این دعوت {inviteStatusLabel(invite.status)} است و قابل پذیرش نیست.
+          </p>
+        ) : (
+          <form className="stack" onSubmit={accept}>
+            <p className="muted">
+              نام خود را تأیید کنید تا وارد مزرعه شوید. رمز عبور در این نسخه نمایشی
+              لازم نیست.
+            </p>
+            <div className="field">
+              <label>نام</label>
+              <input value={name} onChange={(e) => setName(e.target.value)} required />
+            </div>
+            <div className="field">
+              <label>موبایل (اختیاری)</label>
+              <input
+                value={phone}
+                onChange={(e) => setPhone(e.target.value)}
+                inputMode="tel"
+              />
+            </div>
+            {error && <p className="error">{error}</p>}
+            <button className="btn" type="submit" disabled={saving}>
+              پذیرش دعوت و ورود
+            </button>
+          </form>
+        )}
+      </section>
+    </div>
+  );
+}
+
+function SignupPage({ setPersonId }: { setPersonId: (id: string) => void }) {
+  const navigate = useNavigate();
+  const [name, setName] = useState("");
+  const [phone, setPhone] = useState("");
+  const [touched, setTouched] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+
+  async function submit(e: FormEvent) {
+    e.preventDefault();
+    setTouched(true);
+    if (!name.trim()) {
+      setError("نام لازم است");
+      return;
+    }
+    setSaving(true);
+    setError(null);
+    try {
+      const res = await api.signup({
+        name: name.trim(),
+        phone: phone.trim() || undefined,
+      });
+      setPersonId(res.personId);
+      navigate("/farms");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "خطا");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <div className="app-shell" dir="rtl">
+      <form className="stack" onSubmit={submit} noValidate>
+        <section className="panel">
+          <h2>ساخت حساب</h2>
+          <p className="muted">
+            ثبت‌نام حداقلی: نام کافی است. اگر دعوت دارید، از پیوند دعوت وارد شوید تا
+            مستقیم به مزرعه بپیوندید.
+          </p>
+        </section>
+        <section className="panel stack">
+          <div className="field">
+            <label>نام</label>
+            <input
+              className={touched && !name.trim() ? "invalid" : undefined}
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              onBlur={() => setTouched(true)}
+            />
+            {touched && !name.trim() && (
+              <p className="field-error">نام را بنویسید</p>
+            )}
+          </div>
+          <div className="field">
+            <label>موبایل (اختیاری)</label>
+            <input
+              value={phone}
+              onChange={(e) => setPhone(e.target.value)}
+              inputMode="tel"
+            />
+          </div>
+          {error && <p className="error">{error}</p>}
+          <button className="btn" type="submit" disabled={saving}>
+            ادامه
+          </button>
+          <Link className="btn ghost" to="/farms" style={{ textAlign: "center" }}>
+            بازگشت
+          </Link>
+        </section>
+      </form>
+    </div>
   );
 }
 
@@ -1014,10 +1347,10 @@ function AssignPage({ personId, farmId }: { personId: string; farmId: string }) 
           </select>
           <Link
             className="muted"
-            to={`/farm/${farmId}/tickets/invite`}
+            to={`/farm/${farmId}/people/invite`}
             style={{ fontSize: "0.85rem" }}
           >
-            نفر در فهرست نیست؟ دعوت سریع
+            نفر در فهرست نیست؟ دعوت به مزرعه
           </Link>
         </div>
         <div className="field">
@@ -1289,9 +1622,14 @@ function PeoplePage({ personId, farmId }: { personId: string; farmId: string }) 
 
   return (
     <div className="stack">
-      <section className="panel">
+      <section className="panel stack">
         <h2>افراد مزرعه</h2>
-        <p className="muted">هر نفر روی هر مزرعه یک نقش دارد؛ نقش‌ها بین مزرعه‌ها فرق می‌کند.</p>
+        <p className="muted">
+          اعضا و نقش‌ها. برای نفر جدید از دعوت استفاده کنید تا خودش بپیوندد.
+        </p>
+        <Link className="btn" to={`/farm/${farmId}/people/invite`}>
+          دعوت نفر جدید
+        </Link>
       </section>
       {members.map((m) => (
         <div key={m.id} className="work-card" style={{ cursor: "default" }}>
@@ -1303,7 +1641,7 @@ function PeoplePage({ personId, farmId }: { personId: string; farmId: string }) 
       ))}
       {canManage && (
         <section className="panel stack">
-          <h3>افزودن یا تغییر نقش</h3>
+          <h3>تغییر نقش عضو موجود</h3>
           <div className="field">
             <label>شخص</label>
             <select value={personPick} onChange={(e) => setPersonPick(e.target.value)}>
@@ -1937,6 +2275,10 @@ function AppRoutes() {
       />
       <Route
         path="/farm/:farmId/tickets/invite"
+        element={<Navigate to="../people/invite" replace />}
+      />
+      <Route
+        path="/farm/:farmId/people/invite"
         element={
           <FarmRoute
             shellProps={shellProps}
@@ -2017,6 +2359,16 @@ function AppRoutes() {
       />
       <Route path="/tickets" element={<Navigate to="/my-tasks" replace />} />
       <Route path="/admin" element={<Navigate to="/farms" replace />} />
+      <Route
+        path="/join/:token"
+        element={
+          <JoinPage setPersonId={setPersonId} setFarmId={setFarmId} />
+        }
+      />
+      <Route
+        path="/signup"
+        element={<SignupPage setPersonId={setPersonId} />}
+      />
       <Route path="*" element={<Navigate to="/farms" replace />} />
     </Routes>
   );

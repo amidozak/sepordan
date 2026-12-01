@@ -236,22 +236,71 @@ export const api = {
       farmId,
       body: JSON.stringify(body),
     }),
+  invites: (personId: string, farmId: string) =>
+    request<{
+      invites: Array<{
+        id: string;
+        name: string;
+        phone: string | null;
+        status: string;
+        role_name_fa: string;
+        role_key: string;
+        invited_by_name: string;
+        created_at: string;
+        expires_at: string;
+        token: string;
+      }>;
+    }>(`/api/farms/${farmId}/invites`, { personId, farmId }),
   invite: (
     personId: string,
     farmId: string,
     body: { name: string; phone?: string; roleKey?: string },
   ) =>
     request<{
-      personId: string;
-      membershipId: string;
+      id: string;
+      token: string;
       name: string;
       roleKey: string;
       roleNameFa: string;
-      inviteHint: string;
-    }>(`/api/farms/${farmId}/invite`, {
+      farmName: string;
+      status: string;
+      joinPath: string;
+      inviteHint?: string;
+    }>(`/api/farms/${farmId}/invites`, {
       method: "POST",
       personId,
       farmId,
+      body: JSON.stringify(body),
+    }),
+  revokeInvite: (personId: string, farmId: string, inviteId: string) =>
+    request<{ ok: boolean }>(`/api/farms/${farmId}/invites/${inviteId}/revoke`, {
+      method: "POST",
+      personId,
+      farmId,
+    }),
+  getInvite: (token: string) =>
+    request<{
+      name: string;
+      phone: string | null;
+      status: string;
+      farmName: string;
+      farmType: FarmType;
+      roleNameFa: string;
+      roleKey: string;
+      expiresAt: string;
+    }>(`/api/invites/${token}`),
+  acceptInvite: (token: string, body?: { name?: string; phone?: string }) =>
+    request<{
+      personId: string;
+      farm: { id: string; name: string; type: FarmType };
+      joinPath: string;
+    }>(`/api/invites/${token}/accept`, {
+      method: "POST",
+      body: JSON.stringify(body || {}),
+    }),
+  signup: (body: { name: string; phone?: string }) =>
+    request<{ personId: string; name: string; existing: boolean }>("/api/signup", {
+      method: "POST",
       body: JSON.stringify(body),
     }),
   createWork: (

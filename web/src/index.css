@@ -1,0 +1,271 @@
+@import "@fontsource/vazirmatn/400.css";
+@import "@fontsource/vazirmatn/500.css";
+@import "@fontsource/vazirmatn/700.css";
+
+:root {
+  color-scheme: light;
+  --bg: #f3efe6;
+  --bg-2: #ebe4d6;
+  --surface: #fffdf8;
+  --ink: #1f1a14;
+  --muted: #5f564a;
+  --line: #d9d0c2;
+  --farm-accent: #2f5d3a;
+  --farm-accent-soft: #e4efe6;
+  --farm-ink: #1c3322;
+  --danger: #8f2f2f;
+  --warn: #8a5a12;
+  --ok: #2f5d3a;
+  font-family: "Vazirmatn", "Tahoma", sans-serif;
+  line-height: 1.6;
+  font-weight: 400;
+  color: var(--ink);
+  background:
+    radial-gradient(circle at 12% 0%, #efe6d4 0%, transparent 42%),
+    radial-gradient(circle at 88% 8%, var(--farm-accent-soft) 0%, transparent 36%),
+    linear-gradient(180deg, var(--bg), var(--bg-2));
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  min-height: 100%;
+}
+
+body {
+  margin: 0;
+}
+
+button,
+input,
+textarea,
+select {
+  font: inherit;
+}
+
+a {
+  color: inherit;
+}
+
+.app-shell {
+  width: min(520px, 100%);
+  margin-inline: auto;
+  min-height: 100vh;
+  padding: 16px 14px 40px;
+}
+
+.topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.brand h1 {
+  margin: 0;
+  font-size: 1.25rem;
+  font-weight: 700;
+  color: var(--farm-ink);
+}
+
+.brand p {
+  margin: 0;
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+
+.panel {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  padding: 16px;
+  margin-bottom: 12px;
+}
+
+.panel h2,
+.panel h3 {
+  margin: 0 0 8px;
+  font-size: 1.05rem;
+}
+
+.muted {
+  color: var(--muted);
+  font-size: 0.9rem;
+}
+
+.stack {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.field label {
+  font-size: 0.85rem;
+  color: var(--muted);
+}
+
+.field input,
+.field textarea,
+.field select,
+.demo-select {
+  width: 100%;
+  border: 1px solid var(--line);
+  background: #fff;
+  border-radius: 12px;
+  padding: 10px 12px;
+  color: var(--ink);
+}
+
+.field textarea {
+  min-height: 96px;
+  resize: vertical;
+}
+
+.btn {
+  border: 0;
+  border-radius: 999px;
+  padding: 10px 16px;
+  cursor: pointer;
+  background: var(--farm-accent);
+  color: #fff;
+  font-weight: 600;
+}
+
+.btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.btn.secondary {
+  background: var(--farm-accent-soft);
+  color: var(--farm-ink);
+}
+
+.btn.ghost {
+  background: transparent;
+  color: var(--farm-ink);
+  border: 1px solid var(--line);
+}
+
+.btn.block {
+  width: 100%;
+}
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border-radius: 999px;
+  padding: 4px 10px;
+  background: var(--farm-accent-soft);
+  color: var(--farm-ink);
+  font-size: 0.8rem;
+}
+
+.farm-card,
+.work-card,
+.type-card {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  width: 100%;
+  text-align: start;
+  border: 1px solid var(--line);
+  background: #fff;
+  border-radius: 16px;
+  padding: 12px;
+  cursor: pointer;
+}
+
+.farm-card:hover,
+.work-card:hover,
+.type-card:hover,
+.type-card.active {
+  border-color: var(--farm-accent);
+  background: var(--farm-accent-soft);
+}
+
+.farm-card .meta,
+.work-card .meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.farm-card strong,
+.work-card strong {
+  font-size: 1rem;
+}
+
+.status-done {
+  color: var(--ok);
+}
+
+.status-partial {
+  color: var(--warn);
+}
+
+.status-declined,
+.error {
+  color: var(--danger);
+}
+
+.sample-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.link-box {
+  word-break: break-all;
+  background: var(--farm-accent-soft);
+  border-radius: 12px;
+  padding: 10px 12px;
+  font-size: 0.85rem;
+}
+
+.outcome-grid {
+  display: grid;
+  gap: 8px;
+}
+
+.demo-bar {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+@media (max-width: 420px) {
+  .demo-bar {
+    grid-template-columns: 1fr;
+  }
+}

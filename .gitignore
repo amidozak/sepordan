@@ -1,0 +1,10 @@
+node_modules
+dist
+server/data
+*.sqlite
+*.sqlite-*
+.DS_Store
+.env
+.env.*
+*.log
+web/dist

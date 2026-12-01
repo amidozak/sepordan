@@ -105,20 +105,20 @@ function DemoShell({
 
   const title = onMyTasks
     ? "کارهای من"
-    : activeFarm
+    : inFarmContext && activeFarm
       ? activeFarm.name
-      : "سپردن";
+      : "مزرعه‌ها";
   const subtitle = onMyTasks
     ? "سپرده‌شده به شما، به تفکیک مزرعه"
-    : activeFarm
+    : inFarmContext && activeFarm
       ? `${FARM_TYPE_LABELS[activeFarm.type]} · ${activeFarm.role_name_fa}`
-      : "مزرعه‌های شما";
+      : "مزرعه‌هایی که در آن‌ها عضو هستید";
 
   return (
     <div className="app-shell has-bottom-nav" dir="rtl">
       <div className="topbar">
         <div className="brand">
-          {activeFarm && inFarmContext ? (
+          {inFarmContext && activeFarm ? (
             <FarmLogo type={activeFarm.type} size={40} />
           ) : (
             <FarmLogo type="mixed" size={40} />
@@ -161,7 +161,7 @@ function DemoShell({
               farmMenuActive(path, "tickets/new") ? "active" : undefined
             }
           >
-            کار جدید
+            سپردن
           </NavLink>
           <NavLink
             to={`/farm/${farmId}/tickets/invite`}
@@ -583,19 +583,19 @@ function BoardPage({ personId, farmId }: { personId: string; farmId: string }) {
             style={{ marginTop: 12 }}
             onClick={() => navigate(`/farm/${farmId}/tickets/new`)}
           >
-            سپردن جدید
+            سپردن
           </button>
         )}
         {!detail.canAssign && (
           <p className="muted" style={{ marginTop: 8 }}>
-            نقش فعلی اجازه سپردن کار ندارد.
+            نقش فعلی اجازه سپردن ندارد.
           </p>
         )}
       </section>
 
       <section className="stack">
         {error && <p className="error">{error}</p>}
-        {works.length === 0 && <p className="muted">هنوز سپردنی نیست.</p>}
+        {works.length === 0 && <p className="muted">هنوز کاری ثبت نشده.</p>}
         {works.map((work) => {
           const perform = work.assignments.find((a) => a.role_kind === "perform");
           return (
@@ -952,8 +952,10 @@ function AssignPage({ personId, farmId }: { personId: string; farmId: string }) 
   return (
     <form className="stack" onSubmit={submit} noValidate>
       <section className="panel">
-        <h2>سپردن جدید</h2>
-        <p className="muted">می‌توانید بازدیدکننده و پیش‌نیاز هم بگذارید.</p>
+        <h2>سپردن</h2>
+        <p className="muted">
+          کار را به زبان خودتان بگویید. بازدیدکننده و پیش‌نیاز اختیاری است.
+        </p>
       </section>
       <section className="panel stack">
         <div className="sample-row">

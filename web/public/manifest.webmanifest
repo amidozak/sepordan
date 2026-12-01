@@ -1,0 +1,19 @@
+{
+  "name": "سپردن",
+  "short_name": "سپردن",
+  "description": "سیستم سپردن کار مزرعه",
+  "start_url": "/",
+  "display": "standalone",
+  "dir": "rtl",
+  "lang": "fa",
+  "background_color": "#f3f6f2",
+  "theme_color": "#2f5d3a",
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

@@ -1,0 +1,18 @@
+services:
+  sepordan:
+    build: .
+    ports:
+      - "8787:8787"
+    environment:
+      NODE_ENV: production
+      PORT: 8787
+      DB_PATH: /data/sepordan.sqlite
+      DEMO_LOGIN: "false"
+      ALLOW_SEED_RESET: "false"
+      COOKIE_SECURE: "false"
+      CORS_ORIGINS: http://localhost:8787,http://127.0.0.1:8787
+    volumes:
+      - sepordan-data:/data
+
+volumes:
+  sepordan-data:

@@ -1,10 +1,19 @@
 import { nanoid } from "nanoid";
+import { config, workerTokenExpiresAt } from "./config.js";
 import { db, migrate } from "./db.js";
 import { createFarm } from "./farmFactory.js";
 
 migrate();
 
+if (!config.allowSeedReset) {
+  console.error(
+    "Refusing destructive seed in production. Set ALLOW_SEED_RESET=true to override.",
+  );
+  process.exit(1);
+}
+
 db.exec(`
+  DELETE FROM session;
   DELETE FROM notice;
   DELETE FROM ai_permission;
   DELETE FROM hours_decision;
@@ -150,9 +159,17 @@ for (const [workId, personId] of [
   [irrig, "p-reza"],
 ] as const) {
   db.prepare(
-    `INSERT INTO assignment (id, work_id, farm_id, assignee_id, role_kind, status, access_token, created_at)
-     VALUES (?, ?, ?, ?, 'perform', 'open', ?, ?)`,
-  ).run(nanoid(), workId, orchardId, personId, nanoid(24), now);
+    `INSERT INTO assignment (id, work_id, farm_id, assignee_id, role_kind, status, access_token, created_at, expires_at)
+     VALUES (?, ?, ?, ?, 'perform', 'open', ?, ?, ?)`,
+  ).run(
+    nanoid(),
+    workId,
+    orchardId,
+    personId,
+    nanoid(24),
+    now,
+    workerTokenExpiresAt(new Date(now)),
+  );
 }
 
 console.log("Seeded full Sepordan demo:");

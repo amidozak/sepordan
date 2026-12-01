@@ -7,7 +7,9 @@
     "dev:server": "npm run dev --prefix server",
     "dev:web": "npm run dev --prefix web",
     "seed": "npm run seed --prefix server",
-    "build": "npm run build --prefix web"
+    "build": "npm run build --prefix web",
+    "typecheck": "npm run typecheck --prefix server && npm run build --prefix web --if-present",
+    "ci": "npm run lint --prefix web && npm run typecheck --prefix server && npm run build --prefix web"
   },
   "devDependencies": {
     "concurrently": "^9.2.5"

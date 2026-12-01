@@ -25,7 +25,7 @@ import {
   type WorkCard,
 } from "./api";
 import { formatJalali, formatJalaliDay, toPersianDigits } from "./dates";
-import { loadFarmId, loadPersonId, saveFarmId, savePersonId } from "./demoStore";
+import { loadFarmId, saveFarmId } from "./demoStore";
 import { FarmLogo } from "./FarmLogo";
 import { applyFarmTheme, FARM_TYPE_LABELS } from "./farmTheme";
 import { enqueueOutbox, flushOutbox, loadOutbox } from "./outbox";
@@ -76,6 +76,7 @@ function DemoShell({
   people,
   personId,
   setPersonId,
+  demoLogin,
   farms,
   farmId,
   setFarmId,
@@ -83,7 +84,8 @@ function DemoShell({
 }: {
   people: Person[];
   personId: string;
-  setPersonId: (id: string) => void;
+  setPersonId: (id: string) => void | Promise<void>;
+  demoLogin: boolean;
   farms: FarmSummary[];
   farmId: string | null;
   setFarmId: (id: string | null) => void;
@@ -219,23 +221,42 @@ function DemoShell({
           </button>
           {accountOpen && (
             <div className="menu-popover account-popover" role="menu">
-              <p className="menu-label">حساب (نمایشی)</p>
-              {people.map((p) => (
-                <button
-                  key={p.id}
-                  type="button"
-                  className={`menu-item ${p.id === personId ? "active" : ""}`}
-                  onClick={() => {
-                    setPersonId(p.id);
-                    setAccountOpen(false);
-                  }}
-                >
-                  {p.name}
-                </button>
-              ))}
+              <p className="menu-label">
+                {demoLogin ? "حساب (ورود نمایشی)" : "حساب"}
+              </p>
+              {demoLogin &&
+                people.map((p) => (
+                  <button
+                    key={p.id}
+                    type="button"
+                    className={`menu-item ${p.id === personId ? "active" : ""}`}
+                    onClick={() => {
+                      void setPersonId(p.id);
+                      setAccountOpen(false);
+                    }}
+                  >
+                    {p.name}
+                  </button>
+                ))}
+              {!demoLogin && me && (
+                <span className="menu-item" style={{ cursor: "default" }}>
+                  {me.name}
+                </span>
+              )}
               <Link className="menu-item" to="/signup" onClick={() => setAccountOpen(false)}>
                 ساخت حساب جدید
               </Link>
+              <button
+                type="button"
+                className="menu-item"
+                onClick={() => {
+                  void api.logout().then(() => {
+                    window.location.href = "/signup";
+                  });
+                }}
+              >
+                خروج
+              </button>
             </div>
           )}
         </div>
@@ -910,6 +931,27 @@ function TaskDetailPage({
                 )}
               </p>
             )}
+            {canEdit &&
+              detail.assignments.map((a) =>
+                a.access_token ? (
+                  <button
+                    key={a.id}
+                    type="button"
+                    className="btn ghost"
+                    disabled={saving}
+                    onClick={() =>
+                      void api
+                        .revokeAssignment(personId, farmId, a.id)
+                        .then(refresh)
+                        .catch((err) =>
+                          setError(err instanceof Error ? err.message : "خطا"),
+                        )
+                    }
+                  >
+                    ابطال پیوند {a.role_kind === "review" ? "بازدید" : "کارگر"}
+                  </button>
+                ) : null,
+              )}
           </>
         )}
 
@@ -1903,24 +1945,20 @@ function PeoplePage({ personId, farmId }: { personId: string; farmId: string }) 
   const [roles, setRoles] = useState<
     Awaited<ReturnType<typeof api.roles>>["roles"]
   >([]);
-  const [allPeople, setAllPeople] = useState<Person[]>([]);
   const [personPick, setPersonPick] = useState("");
   const [rolePick, setRolePick] = useState("");
-  const [newName, setNewName] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [canManage, setCanManage] = useState(false);
 
   async function refresh() {
-    const [peopleRes, roleRes, farm, everyone] = await Promise.all([
+    const [peopleRes, roleRes, farm] = await Promise.all([
       api.farmPeople(personId, farmId),
       api.roles(personId, farmId),
       api.farm(personId, farmId),
-      api.people(),
     ]);
     setMembers(peopleRes.people);
     setRoles(roleRes.roles);
     setCanManage(farm.canManagePeople);
-    setAllPeople(everyone.people);
     if (!rolePick && roleRes.roles[0]) setRolePick(roleRes.roles[0].id);
   }
 
@@ -1956,7 +1994,7 @@ function PeoplePage({ personId, farmId }: { personId: string; farmId: string }) 
             <label>شخص</label>
             <select value={personPick} onChange={(e) => setPersonPick(e.target.value)}>
               <option value="">انتخاب</option>
-              {allPeople.map((p) => (
+              {members.map((p) => (
                 <option key={p.id} value={p.id}>
                   {p.name}
                 </option>
@@ -1992,34 +2030,7 @@ function PeoplePage({ personId, farmId }: { personId: string; farmId: string }) 
           >
             ذخیره عضویت
           </button>
-          <div className="field">
-            <label>شخص جدید در سیستم</label>
-            <input
-              value={newName}
-              onChange={(e) => setNewName(e.target.value)}
-              placeholder="نام"
-            />
-          </div>
-          <button
-            className="btn secondary"
-            type="button"
-            onClick={() => {
-              if (!newName.trim()) {
-                setError("نام شخص لازم است");
-                return;
-              }
-              void api
-                .createPerson(newName.trim())
-                .then(async (res) => {
-                  setPersonPick(res.id);
-                  setNewName("");
-                  await refresh();
-                })
-                .catch((err) => setError(err instanceof Error ? err.message : "خطا"));
-            }}
-          >
-            ایجاد شخص
-          </button>
+          <p className="muted">برای نفر جدید از دعوت استفاده کنید.</p>
           {error && <p className="error">{error}</p>}
         </section>
       )}
@@ -2459,7 +2470,8 @@ function FarmRoute({
   shellProps: {
     people: Person[];
     personId: string;
-    setPersonId: (id: string) => void;
+    setPersonId: (id: string) => void | Promise<void>;
+    demoLogin: boolean;
     farms: FarmSummary[];
     farmId: string | null;
     setFarmId: (id: string | null) => void;
@@ -2476,16 +2488,22 @@ function FarmRoute({
 
 function AppRoutes() {
   const [people, setPeople] = useState<Person[]>([]);
-  const [personId, setPersonIdState] = useState(loadPersonId() || "p-ahmadi");
+  const [personId, setPersonIdState] = useState("");
+  const [demoLogin, setDemoLogin] = useState(true);
   const [farms, setFarms] = useState<FarmSummary[]>([]);
   const [farmId, setFarmIdState] = useState<string | null>(loadFarmId());
   const [ready, setReady] = useState(false);
+  const [bootError, setBootError] = useState<string | null>(null);
 
-  function setPersonId(id: string) {
+  function adoptPerson(id: string) {
     setPersonIdState(id);
-    savePersonId(id);
     setFarmIdState(null);
     saveFarmId(null);
+  }
+
+  async function setPersonId(id: string) {
+    if (demoLogin) await api.login(id);
+    adoptPerson(id);
   }
 
   function setFarmId(id: string | null) {
@@ -2494,17 +2512,39 @@ function AppRoutes() {
   }
 
   useEffect(() => {
-    void api.people().then((res) => {
-      setPeople(res.people);
-      if (!res.people.find((p) => p.id === personId) && res.people[0]) {
-        setPersonId(res.people[0].id);
+    void (async () => {
+      try {
+        const me = await api.me();
+        setDemoLogin(me.demoLogin);
+        let accounts: Person[] = [];
+        if (me.demoLogin) {
+          const demo = await api.demoAccounts();
+          accounts = demo.people;
+          setPeople(accounts);
+        } else if (me.person) {
+          setPeople([me.person]);
+        }
+
+        if (me.person) {
+          setPersonIdState(me.person.id);
+        } else if (me.demoLogin && accounts[0]) {
+          const preferred =
+            accounts.find((p) => p.id === "p-ahmadi") || accounts[0];
+          await api.login(preferred.id);
+          setPersonIdState(preferred.id);
+        } else {
+          setBootError("need-auth");
+        }
+        setReady(true);
+      } catch (err) {
+        setBootError(err instanceof Error ? err.message : "خطا");
+        setReady(true);
       }
-      setReady(true);
-    });
+    })();
   }, []);
 
   useEffect(() => {
-    if (!ready) return;
+    if (!ready || !personId) return;
     void api.farms(personId).then((res) => {
       setFarms(res.farms);
       if (farmId && !res.farms.find((f) => f.id === farmId)) setFarmId(null);
@@ -2512,14 +2552,36 @@ function AppRoutes() {
   }, [personId, ready]);
 
   const shellProps = useMemo(
-    () => ({ people, personId, setPersonId, farms, farmId, setFarmId }),
-    [people, personId, farms, farmId],
+    () => ({ people, personId, setPersonId, demoLogin, farms, farmId, setFarmId }),
+    [people, personId, demoLogin, farms, farmId],
   );
 
   if (!ready) {
     return (
       <div className="app-shell" dir="rtl">
         <p>در حال آماده‌سازی…</p>
+      </div>
+    );
+  }
+
+  if (bootError === "need-auth" || (!personId && bootError)) {
+    return (
+      <Routes>
+        <Route path="/w/:token" element={<WorkerPage />} />
+        <Route
+          path="/join/:token"
+          element={<JoinPage setPersonId={adoptPerson} setFarmId={setFarmId} />}
+        />
+        <Route path="/signup" element={<SignupPage setPersonId={adoptPerson} />} />
+        <Route path="*" element={<Navigate to="/signup" replace />} />
+      </Routes>
+    );
+  }
+
+  if (bootError && bootError !== "need-auth") {
+    return (
+      <div className="app-shell" dir="rtl">
+        <p className="error">{bootError}</p>
       </div>
     );
   }
@@ -2682,12 +2744,12 @@ function AppRoutes() {
       <Route
         path="/join/:token"
         element={
-          <JoinPage setPersonId={setPersonId} setFarmId={setFarmId} />
+          <JoinPage setPersonId={adoptPerson} setFarmId={setFarmId} />
         }
       />
       <Route
         path="/signup"
-        element={<SignupPage setPersonId={setPersonId} />}
+        element={<SignupPage setPersonId={adoptPerson} />}
       />
       <Route path="*" element={<Navigate to="/farms" replace />} />
     </Routes>

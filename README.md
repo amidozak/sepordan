@@ -1,8 +1,8 @@
 # سپردن (Sepordan)
 
-Demo farm handoff system for Iran: Persian, RTL, Solar Hijri, multi-farm memberships, configurable roles, materials, task requires, review vs hours, offline outbox, and a scripted AI assistant.
+Persian RTL farm handoff system for Iran: Solar Hijri, multi-farm memberships, configurable roles, materials, task requires, review vs hours, offline worker outbox, and a scripted AI assistant.
 
-## Run
+## Run (local)
 
 ```bash
 npm install
@@ -15,7 +15,37 @@ npm run dev
 - Web: http://localhost:5173
 - API: http://localhost:8787
 
-## Demo people
+Copy `.env.example` values into your shell or a process manager as needed.
+
+## Production posture
+
+| Area | Behavior |
+| --- | --- |
+| Auth | HttpOnly session cookie (`sepordan_session`). APIs no longer trust `X-Person-Id`. |
+| Demo login | Passwordless account switcher via `DEMO_LOGIN` (on in development, off in production by default). |
+| Worker links | Capability tokens expire (`WORKER_TOKEN_TTL_DAYS`, default 90) and can be revoked. |
+| Seed | Destructive reset blocked unless `ALLOW_SEED_RESET=true`. |
+| Config | `PORT`, `DB_PATH`, `CORS_ORIGINS`, `COOKIE_SECURE`, session/token TTLs. |
+| Migrations | Versioned `schema_migrations` (sessions, token expiry, indexes). |
+| PWA | Web manifest + service worker caches the app shell (API stays network-only). |
+| CI | GitHub Actions: lint, typecheck, build, seed, `/api/health` smoke. |
+
+### Docker
+
+```bash
+docker compose up --build
+```
+
+API listens on `:8787`. Set `CORS_ORIGINS` to your public web origin and `COOKIE_SECURE=true` behind HTTPS.
+
+### Production checklist
+
+1. `NODE_ENV=production`, `DEMO_LOGIN=false`, `ALLOW_SEED_RESET=false`, `COOKIE_SECURE=true`
+2. Persist `DB_PATH` on a volume and take regular SQLite backups (copy while checkpointed, or `VACUUM INTO`)
+3. Put TLS in front (Caddy/nginx) and point `CORS_ORIGINS` at the real web origin
+4. Prefer invite + signup over demo accounts; roll real OTP/OAuth when you leave staged demos
+
+## Demo people (when `DEMO_LOGIN=true`)
 
 | Person | Typical roles |
 | --- | --- |
@@ -28,11 +58,9 @@ npm run dev
 ## What to try
 
 1. Create a farm — empty name highlights red; manager/admin can be different people.
-2. Switch to **ندا** on باغ احمدی → **نقش‌ها** / **افراد**.
-3. **سپردن** a job with a reviewer and a requires edge.
-4. **مواد** — planned purchase → confirm arrival → Reza collects 2 bags.
-5. **دستیار** — paste the six-bag orchard sentence; answer Sara’s clarification.
-6. Open a worker `/w/...` link; reports queue offline and flush when back online.
-7. Parallel seeded jobs: mowing two blocks + greenhouse irrigation (no crop-specific code).
-
-Authentication is intentionally a demo person switcher.
+2. Switch to **ندا** on باغ احمدی → **ادمین** / **افراد**.
+3. Open a task from the board — edit, change status, revoke worker link, or delete.
+4. **سپردن** a job with a reviewer and a requires edge.
+5. **مواد** — planned purchase → confirm arrival → Reza collects 2 bags.
+6. **دستیار** — paste the six-bag orchard sentence; answer Sara’s clarification.
+7. Open a worker `/w/...` link; reports queue offline and flush when back online.

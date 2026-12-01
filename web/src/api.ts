@@ -65,21 +65,19 @@ export type WorkCard = {
   }>;
 };
 
-function headers(personId?: string | null, farmId?: string | null) {
-  const h: Record<string, string> = { "Content-Type": "application/json" };
-  if (personId) h["X-Person-Id"] = personId;
-  if (farmId) h["X-Farm-Id"] = farmId;
-  return h;
+function headers() {
+  return { "Content-Type": "application/json" };
 }
 
 async function request<T>(
   path: string,
   options: RequestInit & { personId?: string | null; farmId?: string | null } = {},
 ): Promise<T> {
-  const { personId, farmId, ...init } = options;
+  const { personId: _personId, farmId: _farmId, ...init } = options;
   const res = await fetch(path, {
     ...init,
-    headers: { ...headers(personId, farmId), ...(init.headers || {}) },
+    credentials: "include",
+    headers: { ...headers(), ...(init.headers || {}) },
   });
   const body = await res.json().catch(() => ({}));
   if (!res.ok) {
@@ -115,6 +113,20 @@ export type MyTaskGroup = {
 };
 
 export const api = {
+  me: () =>
+    request<{
+      person: Person | null;
+      demoLogin: boolean;
+    }>("/api/auth/me"),
+  demoAccounts: () =>
+    request<{ people: Person[]; demoLogin: boolean }>("/api/auth/demo-accounts"),
+  login: (personId: string) =>
+    request<{ person: Person; demoLogin: boolean }>("/api/auth/login", {
+      method: "POST",
+      body: JSON.stringify({ personId }),
+    }),
+  logout: () =>
+    request<{ ok: boolean }>("/api/auth/logout", { method: "POST" }),
   people: () => request<{ people: Person[] }>("/api/people"),
   myTasks: (personId: string) =>
     request<{ groups: MyTaskGroup[] }>("/api/my-tasks", { personId }),
@@ -127,7 +139,17 @@ export const api = {
     request<{
       permissions: { key: string; label: string }[];
       requiredEvents: string[];
+      demoLogin: boolean;
     }>("/api/meta"),
+  revokeAssignment: (
+    personId: string,
+    farmId: string,
+    assignmentId: string,
+  ) =>
+    request<{ ok: boolean }>(
+      `/api/farms/${farmId}/assignments/${assignmentId}/revoke`,
+      { method: "POST", personId, farmId },
+    ),
   farms: (personId: string) =>
     request<{ farms: FarmSummary[] }>("/api/farms", { personId }),
   createFarm: (

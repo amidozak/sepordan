@@ -1,12 +1,27 @@
 import { serve } from "@hono/node-server";
+import { serveStatic } from "@hono/node-server/serve-static";
 import { Hono } from "hono";
+import type { Context } from "hono";
 import { cors } from "hono/cors";
+import { secureHeaders } from "hono/secure-headers";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { nanoid } from "nanoid";
+import {
+  clearSessionCookie,
+  destroySession,
+  getSessionPerson,
+  issueSession,
+  readSessionId,
+} from "./auth.js";
+import { config, workerTokenExpiresAt } from "./config.js";
 import {
   FARM_TYPES,
   PERMISSIONS,
   PERMISSION_LABELS,
   REQUIRED_EVENTS,
+  WORK_STATUSES,
   db,
   migrate,
   type FarmType,
@@ -23,12 +38,21 @@ import {
 
 migrate();
 
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const webDist = path.resolve(__dirname, "../../web/dist");
+const serveWeb = fs.existsSync(path.join(webDist, "index.html"));
+
 const app = new Hono();
+app.use("*", secureHeaders());
 app.use(
   "*",
   cors({
-    origin: ["http://localhost:5173", "http://127.0.0.1:5173"],
-    allowHeaders: ["Content-Type", "X-Person-Id", "X-Farm-Id"],
+    origin: (origin) => {
+      if (!origin) return config.corsOrigins[0] || "http://localhost:5173";
+      return config.corsOrigins.includes(origin) ? origin : null;
+    },
+    allowHeaders: ["Content-Type"],
+    credentials: true,
   }),
 );
 
@@ -38,14 +62,14 @@ app.onError((err, c) => {
   return c.json({ error: err.message || "server error" }, status as 400 | 500);
 });
 
-function requirePerson(c: { req: { header: (n: string) => string | undefined } }) {
-  const personId = c.req.header("X-Person-Id");
-  if (!personId) {
-    const err = new Error("X-Person-Id required");
-    (err as { status?: number }).status = 400;
+function requirePerson(c: Context) {
+  const person = getSessionPerson(c);
+  if (!person) {
+    const err = new Error("ورود لازم است");
+    (err as { status?: number }).status = 401;
     throw err;
   }
-  return personId;
+  return person.id;
 }
 
 function requirePerm(farmId: string, personId: string, permission: string) {
@@ -56,17 +80,91 @@ function requirePerm(farmId: string, personId: string, permission: string) {
   }
 }
 
-app.get("/api/health", (c) => c.json({ ok: true, product: "sepordan" }));
+type LiveAssignment = {
+  id: string;
+  work_id: string;
+  farm_id: string;
+  assignee_id: string;
+  role_kind: string;
+  status: string;
+  access_token: string | null;
+  expires_at: string | null;
+  revoked_at: string | null;
+};
+
+function getLiveAssignmentByToken(token: string): LiveAssignment | null {
+  const row = db
+    .prepare(`SELECT * FROM assignment WHERE access_token = ?`)
+    .get(token) as LiveAssignment | undefined;
+  if (!row) return null;
+  if (row.revoked_at) return null;
+  if (row.expires_at && new Date(row.expires_at).getTime() < Date.now()) {
+    return null;
+  }
+  return row;
+}
+
+app.get("/api/health", (c) =>
+  c.json({
+    ok: true,
+    product: "sepordan",
+    env: config.nodeEnv,
+    demoLogin: config.demoLogin,
+  }),
+);
 
 app.get("/api/meta", (c) =>
   c.json({
     permissions: PERMISSIONS.map((p) => ({ key: p, label: PERMISSION_LABELS[p] })),
     farmTypes: FARM_TYPES,
     requiredEvents: REQUIRED_EVENTS,
+    demoLogin: config.demoLogin,
   }),
 );
 
+app.get("/api/auth/me", (c) => {
+  const person = getSessionPerson(c);
+  if (!person) return c.json({ person: null, demoLogin: config.demoLogin });
+  return c.json({ person, demoLogin: config.demoLogin });
+});
+
+app.get("/api/auth/demo-accounts", (c) => {
+  if (!config.demoLogin) return c.json({ error: "demo login disabled" }, 404);
+  const people = db
+    .prepare(`SELECT id, name, phone FROM person ORDER BY name`)
+    .all();
+  return c.json({ people, demoLogin: true });
+});
+
+app.post("/api/auth/login", async (c) => {
+  if (!config.demoLogin) {
+    return c.json({ error: "ورود نمایشی غیرفعال است" }, 403);
+  }
+  const body = await c.req.json<{ personId?: string }>();
+  if (!body.personId) return c.json({ error: "personId required" }, 400);
+  const person = db
+    .prepare(`SELECT id, name, phone FROM person WHERE id = ?`)
+    .get(body.personId) as SessionPersonRow | undefined;
+  if (!person) return c.json({ error: "person not found" }, 404);
+  issueSession(c, person.id);
+  return c.json({ person, demoLogin: true });
+});
+
+app.post("/api/auth/logout", (c) => {
+  const sid = readSessionId(c);
+  if (sid) destroySession(sid);
+  clearSessionCookie(c);
+  return c.json({ ok: true });
+});
+
+type SessionPersonRow = { id: string; name: string; phone: string | null };
+
+/** @deprecated Prefer farm people + invites. Kept for authenticated farm managers in demo. */
 app.get("/api/people", (c) => {
+  requirePerson(c);
+  if (!config.demoLogin) {
+    return c.json({ error: "use farm people or invites" }, 403);
+  }
   const people = db.prepare(`SELECT id, name, phone FROM person ORDER BY name`).all();
   return c.json({ people });
 });
@@ -130,6 +228,10 @@ app.get("/api/my-tasks", (c) => {
 });
 
 app.post("/api/people", async (c) => {
+  requirePerson(c);
+  if (!config.demoLogin) {
+    return c.json({ error: "از دعوت برای افزودن نفر استفاده کنید" }, 403);
+  }
   const body = await c.req.json<{ name: string; phone?: string }>();
   if (!body.name?.trim()) return c.json({ error: "name required" }, 400);
   const id = nanoid();
@@ -630,10 +732,13 @@ app.post("/api/invites/:token/accept", async (c) => {
   });
   tx();
 
+  if (!personId) return c.json({ error: "accept failed" }, 500);
+
   const farm = db
     .prepare(`SELECT id, name, type FROM farm WHERE id = ?`)
     .get(invite.farm_id);
 
+  issueSession(c, personId);
   return c.json({
     personId,
     farm,
@@ -649,6 +754,7 @@ app.post("/api/signup", async (c) => {
       .prepare(`SELECT id, name FROM person WHERE phone = ?`)
       .get(body.phone.trim()) as { id: string; name: string } | undefined;
     if (existing) {
+      issueSession(c, existing.id);
       return c.json({
         personId: existing.id,
         name: existing.name,
@@ -662,6 +768,7 @@ app.post("/api/signup", async (c) => {
     body.name.trim(),
     body.phone?.trim() || null,
   );
+  issueSession(c, id);
   return c.json({ personId: id, name: body.name.trim(), existing: false }, 201);
 });
 
@@ -786,9 +893,18 @@ app.post("/api/farms/:farmId/works", async (c) => {
       tokens[roleKind] = token;
       db.prepare(
         `INSERT INTO assignment (
-          id, work_id, farm_id, assignee_id, role_kind, status, access_token, created_at
-        ) VALUES (?, ?, ?, ?, ?, 'open', ?, ?)`,
-      ).run(assignmentId, workId, farmId, assigneeId, roleKind, token, now);
+          id, work_id, farm_id, assignee_id, role_kind, status, access_token, created_at, expires_at
+        ) VALUES (?, ?, ?, ?, ?, 'open', ?, ?, ?)`,
+      ).run(
+        assignmentId,
+        workId,
+        farmId,
+        assigneeId,
+        roleKind,
+        token,
+        now,
+        workerTokenExpiresAt(new Date(now)),
+      );
       db.prepare(`UPDATE work SET status = 'assigned' WHERE id = ?`).run(workId);
       return { assignmentId, token };
     };
@@ -844,17 +960,6 @@ app.post("/api/farms/:farmId/works/:workId/requires", async (c) => {
   ).run(nanoid(), farmId, workId, body.requiredWorkId, body.requiredEvent);
   return c.json({ ok: true }, 201);
 });
-
-const WORK_STATUSES = [
-  "open",
-  "assigned",
-  "partial",
-  "completed",
-  "declined",
-  "approved",
-  "returned",
-  "cancelled",
-] as const;
 
 app.get("/api/farms/:farmId/works/:workId", (c) => {
   const personId = requirePerson(c);
@@ -991,9 +1096,18 @@ app.put("/api/farms/:farmId/works/:workId", async (c) => {
       } else {
         db.prepare(
           `INSERT INTO assignment (
-            id, work_id, farm_id, assignee_id, role_kind, status, access_token, created_at
-          ) VALUES (?, ?, ?, ?, ?, 'open', ?, ?)`,
-        ).run(nanoid(), workId, farmId, assigneeId, roleKind, nanoid(24), now);
+            id, work_id, farm_id, assignee_id, role_kind, status, access_token, created_at, expires_at
+          ) VALUES (?, ?, ?, ?, ?, 'open', ?, ?, ?)`,
+        ).run(
+          nanoid(),
+          workId,
+          farmId,
+          assigneeId,
+          roleKind,
+          nanoid(24),
+          now,
+          workerTokenExpiresAt(new Date(now)),
+        );
         if (!body.status) {
           db.prepare(
             `UPDATE work SET status = 'assigned' WHERE id = ? AND status = 'open'`,
@@ -1040,10 +1154,13 @@ app.delete("/api/farms/:farmId/works/:workId", (c) => {
 
 app.get("/api/worker/:token", (c) => {
   const token = c.req.param("token");
+  if (!getLiveAssignmentByToken(token)) {
+    return c.json({ error: "پیوند منقضی یا باطل شده" }, 404);
+  }
   const row = db
     .prepare(
       `SELECT a.id as assignment_id, a.status as assignment_status, a.assignee_id, a.role_kind,
-              w.id as work_id, w.title, w.original_instruction, w.place_text, w.due_date, w.status as work_status,
+              a.expires_at, w.id as work_id, w.title, w.original_instruction, w.place_text, w.due_date, w.status as work_status,
               f.id as farm_id, f.name as farm_name, f.type as farm_type,
               p.name as assignee_name
        FROM assignment a
@@ -1090,18 +1207,8 @@ app.post("/api/worker/:token/report", async (c) => {
     return c.json({ error: "invalid outcome" }, 400);
   }
 
-  const assignment = db
-    .prepare(`SELECT * FROM assignment WHERE access_token = ?`)
-    .get(token) as
-    | {
-        id: string;
-        work_id: string;
-        farm_id: string;
-        assignee_id: string;
-        role_kind: string;
-      }
-    | undefined;
-  if (!assignment) return c.json({ error: "not found" }, 404);
+  const assignment = getLiveAssignmentByToken(token);
+  if (!assignment) return c.json({ error: "پیوند منقضی یا باطل شده" }, 404);
   if (assignment.role_kind !== "perform") {
     return c.json({ error: "این پیوند برای گزارش کار نیست" }, 400);
   }
@@ -1196,18 +1303,8 @@ app.post("/api/worker/:token/review", async (c) => {
   if (!["approved", "returned"].includes(body.decision)) {
     return c.json({ error: "invalid decision" }, 400);
   }
-  const assignment = db
-    .prepare(`SELECT * FROM assignment WHERE access_token = ?`)
-    .get(token) as
-    | {
-        id: string;
-        work_id: string;
-        farm_id: string;
-        assignee_id: string;
-        role_kind: string;
-      }
-    | undefined;
-  if (!assignment) return c.json({ error: "not found" }, 404);
+  const assignment = getLiveAssignmentByToken(token);
+  if (!assignment) return c.json({ error: "پیوند منقضی یا باطل شده" }, 404);
   if (assignment.role_kind !== "review") {
     return c.json({ error: "این پیوند برای بازدید نیست" }, 400);
   }
@@ -1512,9 +1609,17 @@ app.post("/api/farms/:farmId/ai/interpret", async (c) => {
 
       if (reza) {
         db.prepare(
-          `INSERT INTO assignment (id, work_id, farm_id, assignee_id, role_kind, status, access_token, created_at)
-           VALUES (?, ?, ?, ?, 'perform', 'open', ?, ?)`,
-        ).run(nanoid(), transportId, farmId, reza.id, nanoid(24), now);
+          `INSERT INTO assignment (id, work_id, farm_id, assignee_id, role_kind, status, access_token, created_at, expires_at)
+           VALUES (?, ?, ?, ?, 'perform', 'open', ?, ?, ?)`,
+        ).run(
+          nanoid(),
+          transportId,
+          farmId,
+          reza.id,
+          nanoid(24),
+          now,
+          workerTokenExpiresAt(new Date(now)),
+        );
       }
 
       db.prepare(
@@ -1537,9 +1642,17 @@ app.post("/api/farms/:farmId/ai/interpret", async (c) => {
 
       if (sara) {
         db.prepare(
-          `INSERT INTO assignment (id, work_id, farm_id, assignee_id, role_kind, status, access_token, created_at)
-           VALUES (?, ?, ?, ?, 'review', 'open', ?, ?)`,
-        ).run(nanoid(), inspectId, farmId, sara.id, nanoid(24), now);
+          `INSERT INTO assignment (id, work_id, farm_id, assignee_id, role_kind, status, access_token, created_at, expires_at)
+           VALUES (?, ?, ?, ?, 'review', 'open', ?, ?, ?)`,
+        ).run(
+          nanoid(),
+          inspectId,
+          farmId,
+          sara.id,
+          nanoid(24),
+          now,
+          workerTokenExpiresAt(new Date(now)),
+        );
       }
 
       db.prepare(
@@ -1596,7 +1709,42 @@ app.put("/api/farms/:farmId/ai-permission", async (c) => {
   return c.json({ ok: true });
 });
 
-const port = Number(process.env.PORT || 8787);
-serve({ fetch: app.fetch, port }, () => {
-  console.log(`Sepordan API on http://localhost:${port}`);
+app.post("/api/farms/:farmId/assignments/:assignmentId/revoke", (c) => {
+  const personId = requirePerson(c);
+  const farmId = c.req.param("farmId");
+  const assignmentId = c.req.param("assignmentId");
+  requirePerm(farmId, personId, "work.assign");
+
+  const row = db
+    .prepare(`SELECT id FROM assignment WHERE id = ? AND farm_id = ?`)
+    .get(assignmentId, farmId);
+  if (!row) return c.json({ error: "not found" }, 404);
+
+  db.prepare(
+    `UPDATE assignment SET revoked_at = ?, access_token = NULL WHERE id = ?`,
+  ).run(new Date().toISOString(), assignmentId);
+  return c.json({ ok: true });
+});
+
+if (serveWeb) {
+  app.use(
+    "/*",
+    serveStatic({
+      root: webDist,
+      rewriteRequestPath: (p) => p,
+    }),
+  );
+  app.get("*", async (c) => {
+    const html = await fs.promises.readFile(
+      path.join(webDist, "index.html"),
+      "utf8",
+    );
+    return c.html(html);
+  });
+}
+
+serve({ fetch: app.fetch, port: config.port }, () => {
+  console.log(
+    `Sepordan API on http://localhost:${config.port} (${config.nodeEnv}, demoLogin=${config.demoLogin}${serveWeb ? ", web" : ""})`,
+  );
 });

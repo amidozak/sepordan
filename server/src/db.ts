@@ -1,21 +1,18 @@
 import Database from "better-sqlite3";
 import fs from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { config } from "./config.js";
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const dataDir = path.join(__dirname, "..", "data");
-const dbPath = path.join(dataDir, "sepordan.sqlite");
-
+const dataDir = path.dirname(config.dbPath);
 if (!fs.existsSync(dataDir)) {
   fs.mkdirSync(dataDir, { recursive: true });
 }
 
-export const db = new Database(dbPath);
+export const db = new Database(config.dbPath);
 db.pragma("journal_mode = WAL");
 db.pragma("foreign_keys = ON");
 
-export function migrate() {
+function ensureBaseSchema() {
   db.exec(`
     CREATE TABLE IF NOT EXISTS person (
       id TEXT PRIMARY KEY,
@@ -192,7 +189,81 @@ export function migrate() {
       accepted_at TEXT,
       accepted_person_id TEXT REFERENCES person(id)
     );
+
+    CREATE TABLE IF NOT EXISTS schema_migrations (
+      version INTEGER PRIMARY KEY,
+      applied_at TEXT NOT NULL
+    );
   `);
+}
+
+function columnExists(table: string, column: string) {
+  const cols = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{
+    name: string;
+  }>;
+  return cols.some((c) => c.name === column);
+}
+
+const migrations: Array<{ version: number; name: string; up: () => void }> = [
+  {
+    version: 1,
+    name: "sessions_and_token_expiry",
+    up() {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS session (
+          id TEXT PRIMARY KEY,
+          person_id TEXT NOT NULL REFERENCES person(id) ON DELETE CASCADE,
+          created_at TEXT NOT NULL,
+          expires_at TEXT NOT NULL,
+          last_seen_at TEXT NOT NULL
+        );
+      `);
+      if (!columnExists("assignment", "expires_at")) {
+        db.exec(`ALTER TABLE assignment ADD COLUMN expires_at TEXT`);
+      }
+      if (!columnExists("assignment", "revoked_at")) {
+        db.exec(`ALTER TABLE assignment ADD COLUMN revoked_at TEXT`);
+      }
+      db.exec(`
+        CREATE INDEX IF NOT EXISTS idx_session_person ON session(person_id);
+        CREATE INDEX IF NOT EXISTS idx_session_expires ON session(expires_at);
+        CREATE INDEX IF NOT EXISTS idx_membership_person ON membership(person_id);
+        CREATE INDEX IF NOT EXISTS idx_work_farm_created ON work(farm_id, created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_assignment_work ON assignment(work_id);
+        CREATE INDEX IF NOT EXISTS idx_assignment_assignee ON assignment(assignee_id);
+        CREATE INDEX IF NOT EXISTS idx_assignment_token ON assignment(access_token);
+        CREATE INDEX IF NOT EXISTS idx_invitation_farm ON invitation(farm_id, status);
+        CREATE INDEX IF NOT EXISTS idx_person_phone ON person(phone);
+      `);
+      db.prepare(
+        `UPDATE assignment SET expires_at = datetime(created_at, '+90 days')
+         WHERE expires_at IS NULL AND access_token IS NOT NULL`,
+      ).run();
+    },
+  },
+];
+
+export function migrate() {
+  ensureBaseSchema();
+  const applied = new Set(
+    (
+      db.prepare(`SELECT version FROM schema_migrations`).all() as Array<{
+        version: number;
+      }>
+    ).map((r) => r.version),
+  );
+  const apply = db.prepare(
+    `INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)`,
+  );
+  for (const m of migrations) {
+    if (applied.has(m.version)) continue;
+    const tx = db.transaction(() => {
+      m.up();
+      apply.run(m.version, new Date().toISOString());
+    });
+    tx();
+    console.log(`Applied migration ${m.version}: ${m.name}`);
+  }
 }
 
 export const PERMISSIONS = [
@@ -296,4 +367,15 @@ export const REQUIRED_EVENTS = [
   "approved",
   "accepted",
   "window_opened",
+] as const;
+
+export const WORK_STATUSES = [
+  "open",
+  "assigned",
+  "partial",
+  "completed",
+  "declined",
+  "approved",
+  "returned",
+  "cancelled",
 ] as const;

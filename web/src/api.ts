@@ -86,14 +86,19 @@ async function request<T>(
       "اتصال به سرور برقرار نشد. مطمئن شوید npm run dev در حال اجراست.",
     );
   }
-  const body = await res.json().catch(() => ({}));
+  const body = await res.json().catch(() => ({} as Record<string, unknown>));
   if (!res.ok) {
-    const err = new Error(body.error || `HTTP ${res.status}`) as Error & {
+    const offline =
+      res.status === 502 || res.status === 503 || res.status === 504;
+    const message = offline
+      ? "اتصال به سرور برقرار نشد. مطمئن شوید npm run dev در حال اجراست."
+      : (typeof body.error === "string" && body.error) || `HTTP ${res.status}`;
+    const err = new Error(message) as Error & {
       field?: string;
       status?: number;
       body?: unknown;
     };
-    err.field = body.field;
+    err.field = typeof body.field === "string" ? body.field : undefined;
     err.status = res.status;
     err.body = body;
     throw err;

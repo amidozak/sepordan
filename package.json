@@ -3,7 +3,7 @@
   "private": true,
   "version": "0.1.0",
   "scripts": {
-    "dev": "concurrently -n server,web -c green,cyan \"npm run dev --prefix server\" \"npm run dev --prefix web\"",
+    "dev": "concurrently -k -n server,web -c green,cyan \"npm run dev --prefix server\" \"node scripts/wait-api.mjs && npm run dev --prefix web\"",
     "dev:server": "npm run dev --prefix server",
     "dev:web": "npm run dev --prefix web",
     "seed": "npm run seed --prefix server",

@@ -74,11 +74,18 @@ async function request<T>(
   options: RequestInit & { personId?: string | null; farmId?: string | null } = {},
 ): Promise<T> {
   const { personId: _personId, farmId: _farmId, ...init } = options;
-  const res = await fetch(path, {
-    ...init,
-    credentials: "include",
-    headers: { ...headers(), ...(init.headers || {}) },
-  });
+  let res: Response;
+  try {
+    res = await fetch(path, {
+      ...init,
+      credentials: "include",
+      headers: { ...headers(), ...(init.headers || {}) },
+    });
+  } catch {
+    throw new Error(
+      "اتصال به سرور برقرار نشد. مطمئن شوید npm run dev در حال اجراست.",
+    );
+  }
   const body = await res.json().catch(() => ({}));
   if (!res.ok) {
     const err = new Error(body.error || `HTTP ${res.status}`) as Error & {

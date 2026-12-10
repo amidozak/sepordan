@@ -1,0 +1,14 @@
+.git
+.github
+node_modules
+web/node_modules
+server/node_modules
+web/dist
+server/data
+*.sqlite
+*.sqlite-*
+*.log
+agent-transcripts
+**/.env
+**/.env.*
+!.env.example

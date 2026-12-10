@@ -1,5 +1,20 @@
 # Requirements log
 
+## 2026-12-10 — Deploy to GCP (`farmers.signalgod.com`)
+
+### Requirement
+Deploy Sepordan on Google Cloud with public HTTPS at **https://farmers.signalgod.com**.
+
+### Why
+Move from local demo to a shared production URL for real farm use.
+
+### Test plan
+1. `https://farmers.signalgod.com/api/health` returns `{ ok: true }`.
+2. Open site over HTTPS; signup/login works with secure cookies.
+3. Create/open a farm; وضعیت and کارها load against the hosted API.
+4. Data survives container restart (persistent volume / disk).
+5. DNS for `farmers.signalgod.com` resolves to the GCP service with valid certificate.
+
 ## 2026-12-10 — Farm Status home
 
 ### Requirement

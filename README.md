@@ -17,6 +17,27 @@ npm run dev
 
 Copy `.env.example` values into your shell or a process manager as needed.
 
+## Deploy (GCP)
+
+Live service (Cloud Run, project `meetcommit`):
+
+- Temporary URL: https://sepordan-228804627873.us-central1.run.app
+- Custom domain: **https://farmers.signalgod.com** (after DNS)
+
+Redeploy:
+
+```powershell
+powershell -File deploy/gcp/deploy.ps1
+```
+
+DNS at the host for `signalgod.com` — add:
+
+| Host | Type | Value |
+| --- | --- | --- |
+| `farmers` | CNAME | `ghs.googlehosted.com.` |
+
+Then wait for Google-managed TLS. Check: `https://farmers.signalgod.com/api/health`
+
 ## Production posture
 
 | Area | Behavior |

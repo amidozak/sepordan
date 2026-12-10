@@ -37,7 +37,9 @@ import {
   workReadiness,
 } from "./farmFactory.js";
 import { STATUS_STATES, type StatusState } from "./statusPresets.js";
+import { ensureDataDir } from "./boot.js";
 
+ensureDataDir();
 migrate();
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -1903,8 +1905,8 @@ if (serveWeb) {
   });
 }
 
-serve({ fetch: app.fetch, port: config.port }, () => {
+serve({ fetch: app.fetch, port: config.port, hostname: "0.0.0.0" }, () => {
   console.log(
-    `Sepordan API on http://localhost:${config.port} (${config.nodeEnv}, demoLogin=${config.demoLogin}${serveWeb ? ", web" : ""})`,
+    `Sepordan API on http://0.0.0.0:${config.port} (${config.nodeEnv}, demoLogin=${config.demoLogin}${serveWeb ? ", web" : ""})`,
   );
 });

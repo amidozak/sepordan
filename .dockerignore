@@ -1,0 +1,16 @@
+node_modules
+web/node_modules
+server/node_modules
+web/dist
+server/data
+*.sqlite
+*.sqlite-*
+.git
+.github
+agent-tools
+**/terminals
+**/.env
+**/.env.*
+!.env.example
+*.log
+deploy/gcp/*.log

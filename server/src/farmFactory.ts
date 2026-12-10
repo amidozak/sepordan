@@ -1,5 +1,33 @@
 import { nanoid } from "nanoid";
 import { DEFAULT_ROLES, db, type FarmType, type Permission } from "./db.js";
+import { STATUS_PRESETS } from "./statusPresets.js";
+
+export function seedStatusesForFarm(farmId: string, farmType: FarmType) {
+  const presets = STATUS_PRESETS[farmType] || STATUS_PRESETS.mixed;
+  const now = new Date().toISOString();
+  const insert = db.prepare(
+    `INSERT INTO farm_status (
+      id, farm_id, key, title, sort_order, state, progress_pct, note, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, 'not_started', 0, NULL, ?, ?)`,
+  );
+  presets.forEach((p, i) => {
+    insert.run(nanoid(), farmId, p.key, p.title, i, now, now);
+  });
+}
+
+/** Prefill crop + water/care statuses if the farm has none yet. */
+export function ensureFarmStatuses(farmId: string) {
+  const farm = db
+    .prepare(`SELECT type FROM farm WHERE id = ?`)
+    .get(farmId) as { type: FarmType } | undefined;
+  if (!farm) return;
+  const row = db
+    .prepare(`SELECT COUNT(*) as c FROM farm_status WHERE farm_id = ?`)
+    .get(farmId) as { c: number };
+  if (row.c > 0) return;
+  const tx = db.transaction(() => seedStatusesForFarm(farmId, farm.type));
+  tx();
+}
 
 export function seedRolesForFarm(farmId: string) {
   const insertRole = db.prepare(
@@ -114,6 +142,8 @@ export function createFarm(input: {
       `INSERT INTO ai_permission (farm_id, level, external_requires_approval)
        VALUES (?, 'suggest', 1)`,
     ).run(farmId);
+
+    seedStatusesForFarm(farmId, input.type);
   });
 
   tx();

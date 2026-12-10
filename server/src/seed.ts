@@ -24,6 +24,7 @@ db.exec(`
   DELETE FROM assignment;
   DELETE FROM work_requirement;
   DELETE FROM work;
+  DELETE FROM farm_status;
   DELETE FROM invitation;
   DELETE FROM share_terms;
   DELETE FROM membership;

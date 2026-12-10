@@ -29,12 +29,14 @@ import {
 } from "./db.js";
 import {
   createFarm,
+  ensureFarmStatuses,
   getMembership,
   personHasPermission,
   personPermissions,
   wouldCreateCycle,
   workReadiness,
 } from "./farmFactory.js";
+import { STATUS_STATES, type StatusState } from "./statusPresets.js";
 
 migrate();
 
@@ -744,8 +746,155 @@ app.post("/api/invites/:token/accept", async (c) => {
   return c.json({
     personId,
     farm,
-    joinPath: `/farm/${invite.farm_id}/tickets`,
+    joinPath: `/farm/${invite.farm_id}/status`,
   });
+});
+
+app.get("/api/farms/:farmId/statuses", (c) => {
+  const personId = requirePerson(c);
+  const farmId = c.req.param("farmId");
+  requirePerm(farmId, personId, "board.read");
+  ensureFarmStatuses(farmId);
+
+  const statuses = db
+    .prepare(
+      `SELECT * FROM farm_status WHERE farm_id = ? ORDER BY sort_order, created_at`,
+    )
+    .all(farmId);
+  const workCounts = db
+    .prepare(
+      `SELECT farm_status_id as id, COUNT(*) as c FROM work
+       WHERE farm_id = ? AND farm_status_id IS NOT NULL
+       GROUP BY farm_status_id`,
+    )
+    .all(farmId) as Array<{ id: string; c: number }>;
+  const countMap = new Map(workCounts.map((r) => [r.id, r.c]));
+
+  return c.json({
+    statuses: statuses.map((s) => ({
+      ...(s as object),
+      work_count: countMap.get((s as { id: string }).id) || 0,
+    })),
+    canEdit:
+      personHasPermission(farmId, personId, "work.assign") ||
+      personHasPermission(farmId, personId, "farm.manage"),
+  });
+});
+
+app.post("/api/farms/:farmId/statuses", async (c) => {
+  const personId = requirePerson(c);
+  const farmId = c.req.param("farmId");
+  if (
+    !personHasPermission(farmId, personId, "work.assign") &&
+    !personHasPermission(farmId, personId, "farm.manage")
+  ) {
+    return c.json({ error: "forbidden" }, 403);
+  }
+  ensureFarmStatuses(farmId);
+  const body = await c.req.json<{ title?: string }>();
+  if (!body.title?.trim()) {
+    return c.json({ error: "عنوان لازم است", field: "title" }, 400);
+  }
+  const max = db
+    .prepare(
+      `SELECT COALESCE(MAX(sort_order), -1) as m FROM farm_status WHERE farm_id = ?`,
+    )
+    .get(farmId) as { m: number };
+  const id = nanoid();
+  const now = new Date().toISOString();
+  db.prepare(
+    `INSERT INTO farm_status (
+      id, farm_id, key, title, sort_order, state, progress_pct, note, created_at, updated_at
+    ) VALUES (?, ?, NULL, ?, ?, 'not_started', 0, NULL, ?, ?)`,
+  ).run(id, farmId, body.title.trim(), max.m + 1, now, now);
+  return c.json({ id }, 201);
+});
+
+app.put("/api/farms/:farmId/statuses/:statusId", async (c) => {
+  const personId = requirePerson(c);
+  const farmId = c.req.param("farmId");
+  const statusId = c.req.param("statusId");
+  if (
+    !personHasPermission(farmId, personId, "work.assign") &&
+    !personHasPermission(farmId, personId, "farm.manage")
+  ) {
+    return c.json({ error: "forbidden" }, 403);
+  }
+  const existing = db
+    .prepare(`SELECT * FROM farm_status WHERE id = ? AND farm_id = ?`)
+    .get(statusId, farmId) as
+    | {
+        title: string;
+        state: string;
+        progress_pct: number;
+        note: string | null;
+        sort_order: number;
+      }
+    | undefined;
+  if (!existing) return c.json({ error: "not found" }, 404);
+
+  const body = await c.req.json<{
+    title?: string;
+    state?: string;
+    progressPct?: number;
+    note?: string | null;
+    sortOrder?: number;
+  }>();
+
+  if (body.state && !STATUS_STATES.includes(body.state as StatusState)) {
+    return c.json({ error: "وضعیت نامعتبر" }, 400);
+  }
+  if (
+    body.progressPct != null &&
+    (body.progressPct < 0 || body.progressPct > 100)
+  ) {
+    return c.json({ error: "درصد باید بین ۰ تا ۱۰۰ باشد" }, 400);
+  }
+
+  let nextState = (body.state ?? existing.state) as StatusState;
+  let nextPct =
+    body.progressPct !== undefined
+      ? Math.round(body.progressPct)
+      : existing.progress_pct;
+  if (nextState === "done") nextPct = 100;
+  if (nextState === "not_started") nextPct = 0;
+  if (nextState === "in_progress" && nextPct <= 0) nextPct = 1;
+  if (nextState === "skipped") nextPct = existing.progress_pct;
+
+  db.prepare(
+    `UPDATE farm_status SET title = ?, state = ?, progress_pct = ?, note = ?,
+     sort_order = ?, updated_at = ? WHERE id = ?`,
+  ).run(
+    body.title?.trim() || existing.title,
+    nextState,
+    nextPct,
+    body.note !== undefined ? body.note?.trim() || null : existing.note,
+    body.sortOrder !== undefined ? body.sortOrder : existing.sort_order,
+    new Date().toISOString(),
+    statusId,
+  );
+  return c.json({ ok: true });
+});
+
+app.delete("/api/farms/:farmId/statuses/:statusId", (c) => {
+  const personId = requirePerson(c);
+  const farmId = c.req.param("farmId");
+  const statusId = c.req.param("statusId");
+  if (
+    !personHasPermission(farmId, personId, "work.assign") &&
+    !personHasPermission(farmId, personId, "farm.manage")
+  ) {
+    return c.json({ error: "forbidden" }, 403);
+  }
+  const existing = db
+    .prepare(`SELECT id FROM farm_status WHERE id = ? AND farm_id = ?`)
+    .get(statusId, farmId);
+  if (!existing) return c.json({ error: "not found" }, 404);
+  db.prepare(
+    `UPDATE work SET farm_status_id = NULL WHERE farm_status_id = ?`,
+  ).run(statusId);
+  db.prepare(`DELETE FROM farm_status WHERE id = ?`).run(statusId);
+  return c.json({ ok: true });
 });
 
 app.post("/api/signup", async (c) => {
@@ -858,10 +1007,18 @@ app.post("/api/farms/:farmId/works", async (c) => {
     assigneeId?: string;
     reviewerId?: string;
     hoursApproverId?: string;
+    farmStatusId?: string | null;
     requires?: Array<{ requiredWorkId: string; requiredEvent: string }>;
   }>();
 
   if (!body.title?.trim()) return c.json({ error: "title required", field: "title" }, 400);
+
+  if (body.farmStatusId) {
+    const st = db
+      .prepare(`SELECT id FROM farm_status WHERE id = ? AND farm_id = ?`)
+      .get(body.farmStatusId, farmId);
+    if (!st) return c.json({ error: "وضعیت پیدا نشد" }, 400);
+  }
 
   const workId = nanoid();
   const now = new Date().toISOString();
@@ -871,8 +1028,8 @@ app.post("/api/farms/:farmId/works", async (c) => {
     db.prepare(
       `INSERT INTO work (
         id, farm_id, title, original_instruction, place_text, due_date,
-        status, created_by, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, 'open', ?, ?)`,
+        status, created_by, created_at, farm_status_id
+      ) VALUES (?, ?, ?, ?, ?, ?, 'open', ?, ?, ?)`,
     ).run(
       workId,
       farmId,
@@ -882,6 +1039,7 @@ app.post("/api/farms/:farmId/works", async (c) => {
       body.dueDate || null,
       personId,
       now,
+      body.farmStatusId || null,
     );
 
     const addAssignment = (assigneeId: string, roleKind: string) => {

@@ -1,9 +1,30 @@
 export type FarmType =
   | "orchard"
   | "rice"
+  | "wheat"
   | "vegetable"
   | "greenhouse"
   | "mixed";
+
+export type FarmStatusState =
+  | "not_started"
+  | "in_progress"
+  | "done"
+  | "skipped";
+
+export type FarmStatus = {
+  id: string;
+  farm_id: string;
+  key: string | null;
+  title: string;
+  sort_order: number;
+  state: FarmStatusState;
+  progress_pct: number;
+  note: string | null;
+  created_at: string;
+  updated_at: string;
+  work_count: number;
+};
 
 export type Person = { id: string; name: string; phone?: string };
 
@@ -337,6 +358,42 @@ export const api = {
       method: "POST",
       body: JSON.stringify(body),
     }),
+  farmStatuses: (personId: string, farmId: string) =>
+    request<{ statuses: FarmStatus[]; canEdit: boolean }>(
+      `/api/farms/${farmId}/statuses`,
+      { personId, farmId },
+    ),
+  createFarmStatus: (personId: string, farmId: string, title: string) =>
+    request<{ id: string }>(`/api/farms/${farmId}/statuses`, {
+      method: "POST",
+      personId,
+      farmId,
+      body: JSON.stringify({ title }),
+    }),
+  updateFarmStatus: (
+    personId: string,
+    farmId: string,
+    statusId: string,
+    body: {
+      title?: string;
+      state?: FarmStatusState;
+      progressPct?: number;
+      note?: string | null;
+      sortOrder?: number;
+    },
+  ) =>
+    request<{ ok: boolean }>(`/api/farms/${farmId}/statuses/${statusId}`, {
+      method: "PUT",
+      personId,
+      farmId,
+      body: JSON.stringify(body),
+    }),
+  deleteFarmStatus: (personId: string, farmId: string, statusId: string) =>
+    request<{ ok: boolean }>(`/api/farms/${farmId}/statuses/${statusId}`, {
+      method: "DELETE",
+      personId,
+      farmId,
+    }),
   createWork: (
     personId: string,
     farmId: string,
@@ -348,6 +405,7 @@ export const api = {
       assigneeId?: string;
       reviewerId?: string;
       hoursApproverId?: string;
+      farmStatusId?: string | null;
       requires?: Array<{ requiredWorkId: string; requiredEvent: string }>;
     },
   ) =>

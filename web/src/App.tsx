@@ -19,6 +19,8 @@ import {
 } from "react-router-dom";
 import {
   api,
+  type FarmStatus,
+  type FarmStatusState,
   type FarmSummary,
   type FarmType,
   type Person,
@@ -55,6 +57,9 @@ function eventLabel(event: string) {
 }
 
 function farmMenuActive(path: string, segment: string) {
+  if (segment === "status") {
+    return path.includes("/status");
+  }
   if (segment === "tickets") {
     return (
       path.includes("/tickets") &&
@@ -132,7 +137,8 @@ function DemoShell({
     else if (path.includes("/materials")) navigate(`/farm/${id}/materials`);
     else if (path.includes("/ai")) navigate(`/farm/${id}/ai`);
     else if (path.includes("/admin")) navigate(`/farm/${id}/admin`);
-    else navigate(`/farm/${id}/tickets`);
+    else if (path.includes("/tickets")) navigate(`/farm/${id}/tickets`);
+    else navigate(`/farm/${id}/status`);
   }
 
   const pageTitle = onMyTasks
@@ -143,7 +149,7 @@ function DemoShell({
   const pageSubtitle = onMyTasks
     ? "کارهای سپرده‌شده به شما"
     : inFarmContext && activeFarm
-      ? `${FARM_TYPE_LABELS[activeFarm.type]} · ${activeFarm.role_name_fa}`
+      ? `${FARM_TYPE_LABELS[activeFarm.type] || activeFarm.type} · ${activeFarm.role_name_fa}`
       : "فضاهای کاری شما";
 
   return (
@@ -266,6 +272,15 @@ function DemoShell({
         <>
           <nav className="farm-menu primary-farm-menu" aria-label="کار مزرعه">
             <NavLink
+              to={`/farm/${farmId}/status`}
+              end
+              className={() =>
+                farmMenuActive(path, "status") ? "active" : undefined
+              }
+            >
+              وضعیت
+            </NavLink>
+            <NavLink
               to={`/farm/${farmId}/tickets`}
               end
               className={() =>
@@ -280,7 +295,7 @@ function DemoShell({
                 farmMenuActive(path, "tickets/new") ? "active" : undefined
               }
             >
-              سپردن
+              ایجاد کار
             </NavLink>
             <NavLink
               to={`/farm/${farmId}/people`}
@@ -408,7 +423,7 @@ function MyTasksPage({
             className="farm-card"
             onClick={() => {
               setFarmId(group.farmId);
-              navigate(`/farm/${group.farmId}/tickets`);
+              navigate(`/farm/${group.farmId}/status`);
             }}
           >
             <FarmLogo type={group.farmType} size={40} />
@@ -478,7 +493,7 @@ function FarmsHome({
             type="button"
             onClick={() => {
               setFarmId(farm.id);
-              navigate(`/farm/${farm.id}/tickets`);
+              navigate(`/farm/${farm.id}/status`);
             }}
           >
             <FarmLogo type={farm.type} size={44} title={farm.name} />
@@ -547,7 +562,7 @@ function CreateFarmPage({
         shareNote: managerId ? note : undefined,
       });
       onCreated(id);
-      navigate(`/farm/${id}/tickets`);
+      navigate(`/farm/${id}/status`);
     } catch (err) {
       setError(err instanceof Error ? err.message : "خطا");
     } finally {
@@ -652,6 +667,258 @@ function CreateFarmPage({
   );
 }
 
+function statusStateLabel(state: FarmStatusState) {
+  if (state === "not_started") return "شروع نشده";
+  if (state === "in_progress") return "در حال انجام";
+  if (state === "done") return "انجام شد";
+  if (state === "skipped") return "رد شده";
+  return state;
+}
+
+function StatusPage({ personId, farmId }: { personId: string; farmId: string }) {
+  const navigate = useNavigate();
+  const [statuses, setStatuses] = useState<FarmStatus[]>([]);
+  const [canEdit, setCanEdit] = useState(false);
+  const [farmName, setFarmName] = useState("");
+  const [farmType, setFarmType] = useState<FarmType | null>(null);
+  const [newTitle, setNewTitle] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [openId, setOpenId] = useState<string | null>(null);
+
+  async function refresh() {
+    const [st, farm] = await Promise.all([
+      api.farmStatuses(personId, farmId),
+      api.farm(personId, farmId),
+    ]);
+    setStatuses(st.statuses);
+    setCanEdit(st.canEdit);
+    setFarmName(farm.farm.name);
+    setFarmType(farm.farm.type);
+    applyFarmTheme(farm.farm.type);
+    setError(null);
+  }
+
+  useEffect(() => {
+    void refresh().catch((err) =>
+      setError(err instanceof Error ? err.message : "خطا"),
+    );
+  }, [personId, farmId]);
+
+  async function addStatus() {
+    if (!newTitle.trim()) {
+      setError("عنوان وضعیت لازم است");
+      return;
+    }
+    setSaving(true);
+    try {
+      await api.createFarmStatus(personId, farmId, newTitle.trim());
+      setNewTitle("");
+      await refresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "خطا");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function patchStatus(
+    id: string,
+    body: {
+      state?: FarmStatusState;
+      progressPct?: number;
+      note?: string | null;
+      title?: string;
+    },
+  ) {
+    setSaving(true);
+    try {
+      await api.updateFarmStatus(personId, farmId, id, body);
+      await refresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "خطا");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function removeStatus(id: string) {
+    if (!window.confirm("این وضعیت حذف شود؟")) return;
+    setSaving(true);
+    try {
+      await api.deleteFarmStatus(personId, farmId, id);
+      if (openId === id) setOpenId(null);
+      await refresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "خطا");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <div className="stack">
+      <section className="panel">
+        <h2 style={{ margin: 0 }}>وضعیت {farmName || "مزرعه"}</h2>
+        <p className="muted" style={{ marginTop: 6 }}>
+          مراحل فصل، آب و آبیاری، کود، آفات و سایر وضعیت‌ها. هر وضعیت می‌تواند
+          جزئی (درصد) یا کامل باشد.
+        </p>
+        {farmType && (
+          <p className="chip" style={{ marginTop: 10 }}>
+            نوع: {FARM_TYPE_LABELS[farmType]}
+          </p>
+        )}
+      </section>
+
+      {error && <p className="error">{error}</p>}
+
+      <section className="stack">
+        {statuses.map((s) => {
+          const open = openId === s.id;
+          return (
+            <article key={s.id} className="work-card status-card" style={{ cursor: "default" }}>
+              <button
+                type="button"
+                className="status-card-head"
+                onClick={() => setOpenId(open ? null : s.id)}
+              >
+                <div className="meta" style={{ width: "100%" }}>
+                  <div className="row" style={{ justifyContent: "space-between" }}>
+                    <strong>{s.title}</strong>
+                    <span className="chip">{statusStateLabel(s.state)}</span>
+                  </div>
+                  <div className="progress-track" aria-hidden>
+                    <div
+                      className="progress-fill"
+                      style={{ width: `${Math.min(100, Math.max(0, s.progress_pct))}%` }}
+                    />
+                  </div>
+                  <span className="muted">
+                    {toPersianDigits(s.progress_pct)}٪
+                    {s.work_count > 0
+                      ? ` · ${toPersianDigits(s.work_count)} کار`
+                      : ""}
+                  </span>
+                </div>
+              </button>
+
+              {open && (
+                <div className="stack" style={{ marginTop: 10, width: "100%" }}>
+                  {canEdit && (
+                    <>
+                      <div className="field">
+                        <label>وضعیت پیشرفت</label>
+                        <select
+                          value={s.state}
+                          disabled={saving}
+                          onChange={(e) =>
+                            void patchStatus(s.id, {
+                              state: e.target.value as FarmStatusState,
+                            })
+                          }
+                        >
+                          <option value="not_started">شروع نشده</option>
+                          <option value="in_progress">در حال انجام</option>
+                          <option value="done">انجام شد</option>
+                          <option value="skipped">رد شده</option>
+                        </select>
+                      </div>
+                      {(s.state === "in_progress" || s.state === "done") && (
+                        <div className="field">
+                          <label>درصد پیشرفت</label>
+                          <input
+                            type="range"
+                            min={0}
+                            max={100}
+                            value={s.progress_pct}
+                            disabled={saving || s.state === "done"}
+                            onChange={(e) =>
+                              void patchStatus(s.id, {
+                                state: "in_progress",
+                                progressPct: Number(e.target.value),
+                              })
+                            }
+                          />
+                          <span className="muted">
+                            {toPersianDigits(s.progress_pct)} درصد
+                          </span>
+                        </div>
+                      )}
+                      <div className="field">
+                        <label>یادداشت</label>
+                        <textarea
+                          defaultValue={s.note || ""}
+                          rows={2}
+                          onBlur={(e) => {
+                            const next = e.target.value.trim() || null;
+                            if (next !== (s.note || null)) {
+                              void patchStatus(s.id, { note: next });
+                            }
+                          }}
+                        />
+                      </div>
+                    </>
+                  )}
+                  {!canEdit && s.note && <p className="muted">{s.note}</p>}
+                  <div className="row">
+                    <button
+                      type="button"
+                      className="btn"
+                      onClick={() =>
+                        navigate(`/farm/${farmId}/tickets/new`, {
+                          state: {
+                            farmStatusId: s.id,
+                            titleHint: s.title,
+                          },
+                        })
+                      }
+                    >
+                      ایجاد کار
+                    </button>
+                    {canEdit && (
+                      <button
+                        type="button"
+                        className="btn ghost"
+                        disabled={saving}
+                        onClick={() => void removeStatus(s.id)}
+                      >
+                        حذف وضعیت
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+            </article>
+          );
+        })}
+      </section>
+
+      {canEdit && (
+        <section className="panel stack">
+          <h3>افزودن وضعیت</h3>
+          <div className="field">
+            <label>عنوان</label>
+            <input
+              value={newTitle}
+              onChange={(e) => setNewTitle(e.target.value)}
+              placeholder="مثلاً آبیاری شبانه"
+            />
+          </div>
+          <button
+            className="btn"
+            type="button"
+            disabled={saving}
+            onClick={() => void addStatus()}
+          >
+            افزودن
+          </button>
+        </section>
+      )}
+    </div>
+  );
+}
+
 function BoardPage({ personId, farmId }: { personId: string; farmId: string }) {
   const navigate = useNavigate();
   const [works, setWorks] = useState<WorkCard[]>([]);
@@ -704,12 +971,12 @@ function BoardPage({ personId, farmId }: { personId: string; farmId: string }) {
             style={{ marginTop: 12 }}
             onClick={() => navigate(`/farm/${farmId}/tickets/new`)}
           >
-            سپردن
+            ایجاد کار
           </button>
         )}
         {!detail.canAssign && (
           <p className="muted" style={{ marginTop: 8 }}>
-            نقش فعلی اجازه سپردن ندارد.
+            نقش فعلی اجازه ایجاد کار ندارد.
           </p>
         )}
       </section>
@@ -1521,9 +1788,14 @@ function SignupPage({ setPersonId }: { setPersonId: (id: string) => void }) {
 
 function AssignPage({ personId, farmId }: { personId: string; farmId: string }) {
   const navigate = useNavigate();
-  const location = useLocation() as Location<{ assigneeId?: string }>;
+  const location = useLocation() as Location<{
+    assigneeId?: string;
+    farmStatusId?: string;
+    titleHint?: string;
+  }>;
+  const farmStatusId = location.state?.farmStatusId || null;
   const [instruction, setInstruction] = useState("");
-  const [title, setTitle] = useState("");
+  const [title, setTitle] = useState(location.state?.titleHint || "");
   const [touched, setTouched] = useState(false);
   const [placeText, setPlaceText] = useState("");
   const [dueDate, setDueDate] = useState("");
@@ -1580,6 +1852,7 @@ function AssignPage({ personId, farmId }: { personId: string; farmId: string }) 
         dueDate: dueDate || undefined,
         assigneeId: assigneeId || undefined,
         reviewerId: reviewerId || undefined,
+        farmStatusId,
         requires:
           requireWorkId && requireEvent
             ? [{ requiredWorkId: requireWorkId, requiredEvent: requireEvent }]
@@ -1594,7 +1867,7 @@ function AssignPage({ personId, farmId }: { personId: string; farmId: string }) 
         setReviewLink(`${window.location.origin}${result.reviewPath}`);
       }
       if (!result.workerPath && !result.reviewPath) {
-        navigate(`/farm/${farmId}/tickets`);
+        navigate(farmStatusId ? `/farm/${farmId}/status` : `/farm/${farmId}/tickets`);
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : "خطا");
@@ -1626,9 +1899,13 @@ function AssignPage({ personId, farmId }: { personId: string; farmId: string }) 
         <button
           className="btn"
           type="button"
-          onClick={() => navigate(`/farm/${farmId}/tickets`)}
+          onClick={() =>
+            navigate(
+              farmStatusId ? `/farm/${farmId}/status` : `/farm/${farmId}/tickets`,
+            )
+          }
         >
-          فهرست سپردن‌ها
+          {farmStatusId ? "بازگشت به وضعیت" : "فهرست کارها"}
         </button>
       </section>
     );
@@ -1637,9 +1914,12 @@ function AssignPage({ personId, farmId }: { personId: string; farmId: string }) 
   return (
     <form className="stack" onSubmit={submit} noValidate>
       <section className="panel">
-        <h2>سپردن</h2>
+        <h2>ایجاد کار</h2>
         <p className="muted">
           کار را به زبان خودتان بگویید. بازدیدکننده و پیش‌نیاز اختیاری است.
+          {location.state?.titleHint
+            ? ` · مرتبط با: ${location.state.titleHint}`
+            : ""}
         </p>
       </section>
       <section className="panel stack">
@@ -1743,7 +2023,7 @@ function AssignPage({ personId, farmId }: { personId: string; farmId: string }) 
         )}
         {error && <p className="error">{error}</p>}
         <button className="btn" type="submit" disabled={saving}>
-          ثبت کار
+          ایجاد کار
         </button>
       </section>
     </form>
@@ -2623,7 +2903,17 @@ function AppRoutes() {
       />
       <Route
         path="/farm/:farmId"
-        element={<Navigate to="tickets" replace />}
+        element={<Navigate to="status" replace />}
+      />
+      <Route
+        path="/farm/:farmId/status"
+        element={
+          <FarmRoute
+            shellProps={shellProps}
+            setFarmId={setFarmId}
+            render={(id) => <StatusPage personId={personId} farmId={id} />}
+          />
+        }
       />
       <Route
         path="/farm/:farmId/tickets"

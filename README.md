@@ -58,9 +58,9 @@ API listens on `:8787`. Set `CORS_ORIGINS` to your public web origin and `COOKIE
 ## What to try
 
 1. Create a farm — empty name highlights red; manager/admin can be different people.
-2. Switch to **ندا** on باغ احمدی → **ادمین** / **افراد**.
-3. Open a task from the board — edit, change status, revoke worker link, or delete.
-4. **سپردن** a job with a reviewer and a requires edge.
+2. Open a farm → **وضعیت** (home): crop stages plus water/irrigation, fertilizer, pests, etc.; set partial % or done.
+3. From a status tap **ایجاد کار** (same as assign). Switch to **ندا** → **ادمین** / **افراد**.
+4. Open a task from **کارها** — edit, change status, revoke worker link, or delete.
 5. **مواد** — planned purchase → confirm arrival → Reza collects 2 bags.
 6. **دستیار** — paste the six-bag orchard sentence; answer Sara’s clarification.
 7. Open a worker `/w/...` link; reports queue offline and flush when back online.

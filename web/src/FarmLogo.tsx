@@ -46,6 +46,23 @@ export function FarmLogo({ type, size = 36, title }: Props) {
     );
   }
 
+  if (type === "wheat") {
+    return (
+      <svg {...common}>
+        <path
+          d="M32 52 V18 M24 46 C24 34 18 28 12 22 M40 46 C40 34 46 28 52 22 M28 40 C22 32 20 26 16 20 M36 40 C42 32 44 26 48 20"
+          stroke="#a67c2d"
+          strokeWidth="2.5"
+          fill="none"
+          strokeLinecap="round"
+        />
+        <ellipse cx="32" cy="14" rx="5" ry="7" fill="#d2b56a" />
+        <ellipse cx="12" cy="20" rx="3" ry="5" fill="#c9a84c" />
+        <ellipse cx="52" cy="20" rx="3" ry="5" fill="#c9a84c" />
+      </svg>
+    );
+  }
+
   if (type === "vegetable") {
     return (
       <svg {...common}>

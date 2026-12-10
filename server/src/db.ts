@@ -241,6 +241,31 @@ const migrations: Array<{ version: number; name: string; up: () => void }> = [
       ).run();
     },
   },
+  {
+    version: 2,
+    name: "farm_status_stages",
+    up() {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS farm_status (
+          id TEXT PRIMARY KEY,
+          farm_id TEXT NOT NULL REFERENCES farm(id) ON DELETE CASCADE,
+          key TEXT,
+          title TEXT NOT NULL,
+          sort_order INTEGER NOT NULL DEFAULT 0,
+          state TEXT NOT NULL DEFAULT 'not_started',
+          progress_pct INTEGER NOT NULL DEFAULT 0,
+          note TEXT,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_farm_status_farm
+          ON farm_status(farm_id, sort_order);
+      `);
+      if (!columnExists("work", "farm_status_id")) {
+        db.exec(`ALTER TABLE work ADD COLUMN farm_status_id TEXT`);
+      }
+    },
+  },
 ];
 
 export function migrate() {
@@ -353,6 +378,7 @@ export const DEFAULT_ROLES: {
 export const FARM_TYPES = [
   "orchard",
   "rice",
+  "wheat",
   "vegetable",
   "greenhouse",
   "mixed",

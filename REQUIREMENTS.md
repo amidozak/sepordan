@@ -1,5 +1,20 @@
 # Requirements log
 
+## 2026-12-10 — Signup as homepage when logged out
+
+### Requirement
+When the visitor is not logged in, the app homepage (`/`) must show/redirect to the signup page. Do not auto-enter a demo account on first visit.
+
+### Why
+New users should land on ثبت‌نام immediately; silent demo login skipped the signup funnel on production.
+
+### Test plan
+1. Open `/` in a private window (no session cookie) → signup form is shown (URL `/` or `/signup`).
+2. Complete signup → redirected to `/farms` and session persists.
+3. While logged in, `/` still goes to `/farms`.
+4. Logout → returns to signup homepage.
+5. Invite (`/join/:token`) and worker (`/w/:token`) links still work without a prior session.
+
 ## 2026-12-10 — GoDaddy CNAME for `farmers.signalgod.com`
 
 ### Requirement

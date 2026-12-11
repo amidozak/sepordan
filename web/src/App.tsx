@@ -258,7 +258,7 @@ function DemoShell({
                 className="menu-item"
                 onClick={() => {
                   void api.logout().then(() => {
-                    window.location.href = "/signup";
+                    window.location.href = "/";
                   });
                 }}
               >
@@ -1835,7 +1835,17 @@ function JoinPage({
   );
 }
 
-function SignupPage({ setPersonId }: { setPersonId: (id: string) => void }) {
+function SignupPage({
+  setPersonId,
+  demoLogin = false,
+  demoPeople = [],
+  onDemoLogin,
+}: {
+  setPersonId: (id: string) => void;
+  demoLogin?: boolean;
+  demoPeople?: Person[];
+  onDemoLogin?: (id: string) => Promise<void>;
+}) {
   const navigate = useNavigate();
   const [name, setName] = useState("");
   const [phone, setPhone] = useState("");
@@ -1866,14 +1876,28 @@ function SignupPage({ setPersonId }: { setPersonId: (id: string) => void }) {
     }
   }
 
+  async function pickDemo(id: string) {
+    if (!onDemoLogin) return;
+    setSaving(true);
+    setError(null);
+    try {
+      await onDemoLogin(id);
+      navigate("/farms");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "خطا");
+    } finally {
+      setSaving(false);
+    }
+  }
+
   return (
     <div className="app-shell" dir="rtl">
       <form className="stack" onSubmit={submit} noValidate>
         <section className="panel">
-          <h2>ساخت حساب</h2>
+          <h2>سپردن</h2>
           <p className="muted">
-            ثبت‌نام حداقلی: نام کافی است. اگر دعوت دارید، از پیوند دعوت وارد شوید تا
-            مستقیم به مزرعه بپیوندید.
+            برای شروع، حساب بسازید. نام کافی است. اگر دعوت دارید، از پیوند دعوت وارد
+            شوید تا مستقیم به مزرعه بپیوندید.
           </p>
         </section>
         <section className="panel stack">
@@ -1899,12 +1923,27 @@ function SignupPage({ setPersonId }: { setPersonId: (id: string) => void }) {
           </div>
           {error && <p className="error">{error}</p>}
           <button className="btn" type="submit" disabled={saving}>
-            ادامه
+            ساخت حساب و ادامه
           </button>
-          <Link className="btn ghost" to="/farms" style={{ textAlign: "center" }}>
-            بازگشت
-          </Link>
         </section>
+        {demoLogin && demoPeople.length > 0 && (
+          <section className="panel stack">
+            <p className="muted" style={{ margin: 0 }}>
+              ورود نمایشی (فقط محیط آزمایشی)
+            </p>
+            {demoPeople.map((p) => (
+              <button
+                key={p.id}
+                type="button"
+                className="btn ghost"
+                disabled={saving}
+                onClick={() => void pickDemo(p.id)}
+              >
+                ورود به‌عنوان {p.name}
+              </button>
+            ))}
+          </section>
+        )}
       </form>
     </div>
   );
@@ -2931,12 +2970,8 @@ function AppRoutes() {
 
         if (me.person) {
           setPersonIdState(me.person.id);
-        } else if (me.demoLogin && accounts[0]) {
-          const preferred =
-            accounts.find((p) => p.id === "p-ahmadi") || accounts[0];
-          await api.login(preferred.id);
-          setPersonIdState(preferred.id);
         } else {
+          // Guests land on signup homepage — never auto-login a demo account.
           setBootError("need-auth");
         }
         setReady(true);
@@ -2968,7 +3003,15 @@ function AppRoutes() {
     );
   }
 
-  if (bootError === "need-auth" || (!personId && bootError)) {
+  if (bootError && bootError !== "need-auth") {
+    return (
+      <div className="app-shell" dir="rtl">
+        <p className="error">{bootError}</p>
+      </div>
+    );
+  }
+
+  if (!personId) {
     return (
       <Routes>
         <Route path="/w/:token" element={<WorkerPage />} />
@@ -2976,17 +3019,30 @@ function AppRoutes() {
           path="/join/:token"
           element={<JoinPage setPersonId={adoptPerson} setFarmId={setFarmId} />}
         />
-        <Route path="/signup" element={<SignupPage setPersonId={adoptPerson} />} />
-        <Route path="*" element={<Navigate to="/signup" replace />} />
+        <Route
+          path="/"
+          element={
+            <SignupPage
+              setPersonId={adoptPerson}
+              demoLogin={demoLogin}
+              demoPeople={people}
+              onDemoLogin={setPersonId}
+            />
+          }
+        />
+        <Route
+          path="/signup"
+          element={
+            <SignupPage
+              setPersonId={adoptPerson}
+              demoLogin={demoLogin}
+              demoPeople={people}
+              onDemoLogin={setPersonId}
+            />
+          }
+        />
+        <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
-    );
-  }
-
-  if (bootError && bootError !== "need-auth") {
-    return (
-      <div className="app-shell" dir="rtl">
-        <p className="error">{bootError}</p>
-      </div>
     );
   }
 
@@ -3163,7 +3219,14 @@ function AppRoutes() {
       />
       <Route
         path="/signup"
-        element={<SignupPage setPersonId={adoptPerson} />}
+        element={
+          <SignupPage
+            setPersonId={adoptPerson}
+            demoLogin={demoLogin}
+            demoPeople={people}
+            onDemoLogin={setPersonId}
+          />
+        }
       />
       <Route path="*" element={<Navigate to="/farms" replace />} />
     </Routes>

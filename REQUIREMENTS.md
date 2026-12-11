@@ -1,5 +1,19 @@
 # Requirements log
 
+## 2026-12-10 — GoDaddy CNAME for `farmers.signalgod.com`
+
+### Requirement
+Add GoDaddy DNS CNAME `farmers` → `ghs.googlehosted.com.` so Cloud Run custom domain + TLS can provision.
+
+### Why
+`farmers.signalgod.com` returned NXDOMAIN; Cloud Run domain mapping stayed `CertificatePending` until public DNS existed.
+
+### Test plan
+1. GoDaddy DNS lists CNAME `farmers` → `ghs.googlehosted.com.`
+2. `nslookup farmers.signalgod.com 8.8.8.8` resolves to `ghs.googlehosted.com`
+3. Cloud Run domain mapping leaves `CertificatePending` and becomes Ready
+4. `https://farmers.signalgod.com/api/health` returns `{ ok: true }`
+
 ## 2026-12-10 — Status progress slider UX
 
 ### Requirement

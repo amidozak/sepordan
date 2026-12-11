@@ -1,5 +1,19 @@
 # Requirements log
 
+## 2026-12-10 — Status progress slider UX
+
+### Requirement
+The وضعیت progress slider must drag smoothly; save only when the user finishes the gesture (not on every tick).
+
+### Why
+Calling the API on every `onChange` mid-drag caused jank and the thumb to jump as the list re-fetched.
+
+### Test plan
+1. Open a farm status marked «در حال انجام».
+2. Drag the percentage slider — thumb follows the finger/mouse without jumps.
+3. Release — value sticks and persists after refresh.
+4. Mark «انجام شد» → slider at 100٪; «شروع نشده» → 0٪.
+
 ## 2026-12-10 — Deploy to GCP (`farmers.signalgod.com`)
 
 ### Requirement

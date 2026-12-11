@@ -1,6 +1,7 @@
 import {
   useEffect,
   useMemo,
+  useRef,
   useState,
   type FormEvent,
   type ReactNode,
@@ -675,6 +676,105 @@ function statusStateLabel(state: FarmStatusState) {
   return state;
 }
 
+function StatusProgressSlider({
+  value,
+  disabled,
+  onDraft,
+  onCommit,
+}: {
+  value: number;
+  disabled?: boolean;
+  onDraft?: (pct: number) => void;
+  onCommit: (pct: number) => void;
+}) {
+  const [draft, setDraft] = useState(value);
+  const draftRef = useRef(value);
+  const dragging = useRef(false);
+  const didCommit = useRef(false);
+  const valueRef = useRef(value);
+  valueRef.current = value;
+
+  useEffect(() => {
+    if (!dragging.current) {
+      setDraft(value);
+      draftRef.current = value;
+    }
+  }, [value]);
+
+  function setPct(next: number) {
+    const pct = Math.min(100, Math.max(0, Math.round(next)));
+    draftRef.current = pct;
+    setDraft(pct);
+    onDraft?.(pct);
+  }
+
+  function commit() {
+    const next = draftRef.current;
+    if (next !== valueRef.current) onCommit(next);
+  }
+
+  function endDrag() {
+    if (!dragging.current || didCommit.current) return;
+    dragging.current = false;
+    didCommit.current = true;
+    commit();
+  }
+
+  return (
+    <div
+      className="status-slider"
+      onClick={(e) => e.stopPropagation()}
+      onPointerDown={(e) => e.stopPropagation()}
+    >
+      <input
+        className="status-range"
+        type="range"
+        min={0}
+        max={100}
+        step={1}
+        value={draft}
+        disabled={disabled}
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={draft}
+        aria-label="درصد پیشرفت"
+        onPointerDown={(e) => {
+          dragging.current = true;
+          didCommit.current = false;
+          e.currentTarget.setPointerCapture?.(e.pointerId);
+        }}
+        onPointerUp={endDrag}
+        onPointerCancel={() => {
+          dragging.current = false;
+          didCommit.current = true;
+          setPct(valueRef.current);
+        }}
+        onLostPointerCapture={endDrag}
+        onKeyUp={(e) => {
+          if (
+            [
+              "ArrowLeft",
+              "ArrowRight",
+              "ArrowUp",
+              "ArrowDown",
+              "Home",
+              "End",
+              "PageUp",
+              "PageDown",
+            ].includes(e.key)
+          ) {
+            commit();
+          }
+        }}
+        onChange={(e) => setPct(Number(e.target.value))}
+      />
+      <span className="muted status-slider-label">
+        {toPersianDigits(draft)} درصد
+      </span>
+    </div>
+  );
+}
+
 function StatusPage({ personId, farmId }: { personId: string; farmId: string }) {
   const navigate = useNavigate();
   const [statuses, setStatuses] = useState<FarmStatus[]>([]);
@@ -685,6 +785,7 @@ function StatusPage({ personId, farmId }: { personId: string; farmId: string }) 
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [openId, setOpenId] = useState<string | null>(null);
+  const [livePct, setLivePct] = useState<Record<string, number>>({});
 
   async function refresh() {
     const [st, farm] = await Promise.all([
@@ -696,6 +797,7 @@ function StatusPage({ personId, farmId }: { personId: string; farmId: string }) 
     setFarmName(farm.farm.name);
     setFarmType(farm.farm.type);
     applyFarmTheme(farm.farm.type);
+    setLivePct({});
     setError(null);
   }
 
@@ -730,13 +832,33 @@ function StatusPage({ personId, farmId }: { personId: string; farmId: string }) 
       note?: string | null;
       title?: string;
     },
+    opts?: { optimisticPct?: number },
   ) {
+    if (opts?.optimisticPct != null) {
+      setLivePct((prev) => ({ ...prev, [id]: opts.optimisticPct! }));
+      setStatuses((prev) =>
+        prev.map((s) =>
+          s.id === id
+            ? {
+                ...s,
+                progress_pct: opts.optimisticPct!,
+                state:
+                  body.state ??
+                  (opts.optimisticPct! > 0 && opts.optimisticPct! < 100
+                    ? "in_progress"
+                    : s.state),
+              }
+            : s,
+        ),
+      );
+    }
     setSaving(true);
     try {
       await api.updateFarmStatus(personId, farmId, id, body);
       await refresh();
     } catch (err) {
       setError(err instanceof Error ? err.message : "خطا");
+      await refresh().catch(() => undefined);
     } finally {
       setSaving(false);
     }
@@ -776,6 +898,7 @@ function StatusPage({ personId, farmId }: { personId: string; farmId: string }) 
       <section className="stack">
         {statuses.map((s) => {
           const open = openId === s.id;
+          const pct = livePct[s.id] ?? s.progress_pct;
           return (
             <article key={s.id} className="work-card status-card" style={{ cursor: "default" }}>
               <button
@@ -791,11 +914,14 @@ function StatusPage({ personId, farmId }: { personId: string; farmId: string }) 
                   <div className="progress-track" aria-hidden>
                     <div
                       className="progress-fill"
-                      style={{ width: `${Math.min(100, Math.max(0, s.progress_pct))}%` }}
+                      style={{
+                        width: `${Math.min(100, Math.max(0, pct))}%`,
+                        transition: "none",
+                      }}
                     />
                   </div>
                   <span className="muted">
-                    {toPersianDigits(s.progress_pct)}٪
+                    {toPersianDigits(pct)}٪
                     {s.work_count > 0
                       ? ` · ${toPersianDigits(s.work_count)} کار`
                       : ""}
@@ -827,22 +953,20 @@ function StatusPage({ personId, farmId }: { personId: string; farmId: string }) 
                       {(s.state === "in_progress" || s.state === "done") && (
                         <div className="field">
                           <label>درصد پیشرفت</label>
-                          <input
-                            type="range"
-                            min={0}
-                            max={100}
-                            value={s.progress_pct}
+                          <StatusProgressSlider
+                            value={pct}
                             disabled={saving || s.state === "done"}
-                            onChange={(e) =>
-                              void patchStatus(s.id, {
-                                state: "in_progress",
-                                progressPct: Number(e.target.value),
-                              })
+                            onDraft={(next) =>
+                              setLivePct((prev) => ({ ...prev, [s.id]: next }))
                             }
+                            onCommit={(next) => {
+                              void patchStatus(
+                                s.id,
+                                { state: "in_progress", progressPct: next },
+                                { optimisticPct: next },
+                              );
+                            }}
                           />
-                          <span className="muted">
-                            {toPersianDigits(s.progress_pct)} درصد
-                          </span>
                         </div>
                       )}
                       <div className="field">
